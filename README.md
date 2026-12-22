@@ -1,3 +1,5 @@
+[![Qavvi Solana Readiness Action](assets/solana-readiness.jpg)](https://qavvi.xyz/readiness)
+
 # Solana Readiness Action
 
 Check whether a signed Solana transaction would still fit if every signer moved to ML-DSA-44. The action verifies each current signature, identifies the fee payer's signature scheme and reports how many bytes the projected v2 transaction has left.
