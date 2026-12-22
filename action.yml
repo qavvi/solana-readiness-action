@@ -1,0 +1,54 @@
+name: Qavvi Solana Readiness
+author: Qavvi Dev
+description: Verify a signed Solana transaction offline and check its projected size with ML-DSA-44 signers.
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  transaction:
+    description: Workspace path to a signed binary transaction or a base64 getTransaction result (.json).
+    required: true
+  record:
+    description: Optional path to a getTransaction JSON result for matching a separate signed binary.
+    required: false
+  min-free:
+    description: Minimum projected bytes left under the SDK's 8192-byte v2 limit.
+    default: '0'
+  require-ml:
+    description: Require ML-DSA-44 for every current signer, including the fee payer.
+    default: 'false'
+  require-ml-payer:
+    description: Require an ML-DSA-44 fee payer while allowing other signers to use Ed25519.
+    default: 'false'
+  require-replay:
+    description: Require a matching snapshot with locally verified balance changes.
+    default: 'false'
+
+outputs:
+  passed:
+    description: Whether all requested checks passed.
+  issues:
+    description: Comma-separated policy or input error codes, empty on success.
+  format:
+    description: Current transaction format (legacy, v0 or v2).
+  signatures-verified:
+    description: True after every required signature has been checked.
+  fee-payer-scheme:
+    description: Signature scheme of the current fee payer.
+  ml-dsa-44:
+    description: Current number of ML-DSA-44 signatures.
+  ed25519:
+    description: Current number of Ed25519 signatures.
+  wire-bytes:
+    description: Size of the original signed transaction in bytes.
+  projected-bytes:
+    description: Projected all-ML-DSA-44 v2 transaction size in bytes, empty if unavailable.
+  remaining-bytes:
+    description: Projected free bytes, negative over the limit or empty if unavailable.
+  balance-replay-verified:
+    description: Whether the SDK recomputed balance changes from a supported snapshot.
+
+runs:
+  using: node24
+  main: dist/index.mjs

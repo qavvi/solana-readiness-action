@@ -1,0 +1,33 @@
+name: Test Solana Readiness
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - run: git diff --exit-code -- dist
+      - run: npm test
+      - name: Check the recorded transfer
+        id: review
+        uses: ./
+        with:
+          transaction: fixtures/readiness-transfer.json
+          min-free: '4294'
+          require-ml: 'true'
+          require-replay: 'true'
+      - name: Assert action outputs
+        if: steps.review.outputs.passed != 'true' || steps.review.outputs.remaining-bytes != '4294'
+        run: exit 1
