@@ -65,3 +65,21 @@ jobs:
           steps.review.outputs.changed-fields != '0' ||
           steps.review.outputs.complete != 'true'
         run: exit 1
+      - name: Prepare short-lived test approvals with disposable keys
+        id: signers
+        run: node test/approval.mjs
+      - name: Check the saved observation with two verified approvals
+        id: approved
+        uses: ./authorities
+        with:
+          lock: authorities/fixtures/qavvi.lock.json
+          approval: authorities/approval-check/approval.json
+          policy: authorities/approval-check/policy.json
+          policy-sha256: ${{ steps.signers.outputs.checksum }}
+          record: authorities/fixtures/qavvi.json
+      - name: Assert approval outputs
+        if: >-
+          steps.approved.outputs.passed != 'true' ||
+          steps.approved.outputs.approval-count != '2' ||
+          steps.approved.outputs.approval-sequence != '17'
+        run: exit 1

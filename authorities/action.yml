@@ -7,8 +7,17 @@ inputs:
     description: Workspace path to the reviewed Qavvi authority lock.
     required: true
   sha256:
-    description: Independently pinned SHA-256 of the exact lock file, in lowercase hexadecimal.
-    required: true
+    description: Independently pinned lock SHA-256. Required unless using approval, policy and policy-sha256 together.
+    required: false
+  approval:
+    description: Workspace path to detached ML-DSA-65 approvals of the lock. Incompatible with sha256.
+    required: false
+  policy:
+    description: Workspace path to the approved public keys, threshold, application ID, sequence floor and lock pin.
+    required: false
+  policy-sha256:
+    description: Independently pinned SHA-256 of the exact approval policy file, in lowercase hexadecimal.
+    required: false
   record:
     description: Workspace path to a raw Qavvi account snapshot or array in lock order. Required offline.
     required: false
@@ -31,6 +40,10 @@ outputs:
     description: Source of a completed comparison, either record or live.
   network:
     description: Network selected for a completed comparison.
+  approval-count:
+    description: Number of verified distinct ML-DSA-65 keys for an approved comparison. Absent in lock-only mode.
+  approval-sequence:
+    description: Verified release sequence number. Absent in lock-only mode.
   baseline-slot:
     description: Slot of the pinned observation.
   slot:

@@ -7,12 +7,13 @@ import test from "node:test";
 import { authorityDevnet } from "@qavvi/capsules/authorities";
 import { createAuthorityLock } from "@qavvi/capsules/authority-lock";
 import qavvi from "../fixtures/qavvi.json" with { type: "json" };
+import { digest, pretty, signedFiles } from "./approval.mjs";
 
 const pin = "496439788061ba2e593e5c6b6f2b9000c885f9a69fe8592f04813a5f5fd3b47a";
 const lock = readFileSync("fixtures/qavvi.lock.json", "utf8");
 const live = { live:"true", record:"" };
 
-function run(t, inputs={}, { expected="", record=qavvi, baseline=lock, setup, rpc="" }={}) {
+function run(t, inputs={}, { expected="", record=qavvi, baseline=lock, setup, rpc="", hidden=[] }={}) {
   const dir = mkdtempSync(join(tmpdir(),"qavvi-authorities-"));
   t.after(() => rmSync(dir,{recursive:true,force:true}));
   const root = join(dir,"workspace");
@@ -50,7 +51,7 @@ function run(t, inputs={}, { expected="", record=qavvi, baseline=lock, setup, rp
   assert.equal(outputs.passed,String(!expected));
   assert.equal(outputs.issues,expected);
   const logged=[summary,raw,processResult.stderr,processResult.stdout].join("\n");
-  for(const privateText of ["::warning::","private-canary",root,qavvi.address,pin,qavvi.account.data[0].slice(0,40)])
+  for(const privateText of ["::warning::","private-canary",root,qavvi.address,pin,qavvi.account.data[0].slice(0,40),...hidden])
     assert.ok(!logged.includes(privateText));
   if(expected) assert.match(processResult.stderr,/::error::/);
   return {outputs,summary,calls};
@@ -202,4 +203,103 @@ test("live mismatch, missing account, RPC outage or stale evidence fail without 
     assert.equal(calls.length,["network","outage"].includes(rpc)?1:2);
   }
   run(t,{...live,"min-slot":String(qavvi.slot+11)},{rpc:"match",expected:"live-unavailable"});
+});
+
+const signed = signedFiles(lock);
+const trust = JSON.parse(signed.policy);
+const envelope = JSON.parse(signed.approval);
+const hidden = [
+  trust.applicationId, digest(signed.policy), "signatures.json", "policy.json",
+  ...trust.publicKeys.map(value => value.slice(0, 32)),
+  ...envelope.signatures.flatMap(row => [row.keyId, row.signatureBase64.slice(0, 32)]),
+];
+function approved(t, inputs = {}, { policy = signed.policy, approval = signed.approval, setup, ...rest } = {}) {
+  return run(t, {
+    sha256: "", approval: "signatures.json", policy: "policy.json", "policy-sha256": digest(policy), ...inputs,
+  }, {
+    ...rest, hidden,
+    setup(root) {
+      writeFileSync(join(root, "signatures.json"), approval);
+      writeFileSync(join(root, "policy.json"), policy);
+      setup?.(root);
+    },
+  });
+}
+
+test("the signed gate accepts two approvals for the recorded lock and fresh evidence", t => {
+  for (const rpc of ["", "match"]) {
+    const { outputs, summary, calls } = approved(t, rpc ? live : {}, { rpc });
+    assert.equal(outputs["approval-count"], "2");
+    assert.equal(outputs["approval-sequence"], "17");
+    assert.equal(outputs.source, rpc ? "live" : "record");
+    assert.match(summary, /Verified release sequence 17 with 2 distinct ML-DSA-65 keys/);
+    assert.equal(calls.length, rpc ? 2 : 0);
+  }
+  const record = { ...qavvi, genesisHash: authorityDevnet };
+  const { text } = reviewed([record]);
+  const dev = approved(t, { network: "devnet" }, { record, baseline: text, ...signedFiles(text) });
+  assert.equal(dev.outputs.network, "devnet");
+});
+
+test("an approved baseline still fails on authority drift or old snapshots", t => {
+  const { outputs } = approved(t, live, { rpc: "changed", expected: "authority-drift" });
+  assert.equal(outputs["approval-count"], "2");
+  assert.equal(outputs["changed-fields"], "1");
+  const stale = approved(t, { "min-slot": String(qavvi.slot + 1) }, { expected: "invalid-record" });
+  assert.deepEqual(Object.keys(stale.outputs), ["passed", "issues"]);
+});
+
+test("mixed modes and partial approval settings fail before any RPC calls", t => {
+  for (const flags of [
+    { sha256: pin }, { approval: "" }, { policy: "" }, { "policy-sha256": "" },
+    { "policy-sha256": digest(signed.policy).toUpperCase() }, { policy: "", approval: "" },
+  ]) approved(t, { ...live, ...flags }, { expected: "invalid-policy" });
+  for (const extra of [{ approval: "approval" }, { policy: "policy" }, { "policy-sha256": pin }])
+    run(t, { ...live, ...extra }, { expected: "invalid-policy" });
+});
+
+test("independent policy pin, network, quorum, sequence and trusted time are mandatory", t => {
+  const expected = "invalid-approval";
+  for (const change of [
+    { "policy-sha256": pin }, { network: "devnet" }, { "policy-sha256": "0".repeat(64) },
+  ]) approved(t, { ...live, ...change }, { expected });
+  for (const policy of [
+    pretty({ ...trust, now: envelope.statement.issuedAt }),
+    pretty({ ...trust, minSequence: 18 }), pretty({ ...trust, threshold: 3 }),
+    pretty({ ...trust, sha256: "0".repeat(64) }), pretty({ ...trust, applicationId: "other-app" }),
+    pretty({ ...trust, publicKeys: [trust.publicKeys[0], trust.publicKeys[2]] }),
+    pretty({ ...trust, publicKeys: [trust.publicKeys[0], trust.publicKeys[0]] }),
+    pretty(Object.fromEntries(Object.entries(trust).reverse())), signed.policy.trim(),
+    signed.policy.replace('"threshold": 2', '"threshold": 1, "threshold": 2'),
+    Buffer.alloc(32769),
+  ]) approved(t, live, { expected, policy });
+  for (const delta of [-3600, 3600])
+    approved(t, live, { expected, ...signedFiles(lock, Math.floor(Date.now() / 1000) + delta) });
+});
+
+test("bad approval bytes, changed locks and duplicate signatures never reach the RPC", t => {
+  const expected = "invalid-approval";
+  const { statement, signatures } = envelope;
+  for (const approval of [
+    signed.approval.trimEnd(), "private-canary\n::warning::", Buffer.alloc(65537),
+    pretty({ ...envelope, signatures: [signatures[0], signatures[0]] }),
+    pretty({ ...envelope, signatures: [...signatures].reverse() }),
+    pretty({ ...envelope, statement: { ...statement, sequence: 18 } }),
+  ]) approved(t, live, { expected, approval });
+  approved(t, live, { expected, baseline: lock + "\n" });
+});
+
+test("approval files use the same workspace constraints as the lock", t => {
+  for (const input of ["approval", "policy"]) {
+    const file = input === "approval" ? "signatures.json" : "policy.json";
+    const setup = root => symlinkSync(file, join(root, "linked"));
+    for (const name of ["../" + file, "linked", "files/../" + file, "/tmp/" + file])
+      approved(t, { ...live, [input]: name }, { setup, expected: "invalid-approval" });
+  }
+});
+
+test("an approval expiring while the RPC is in flight no longer authorizes the result", t => {
+  const { calls, outputs } = approved(t, live, { rpc: "expire", expected: "invalid-approval" });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(Object.keys(outputs), ["passed", "issues"]);
 });

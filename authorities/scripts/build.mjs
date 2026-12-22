@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 // Keep the sub-action reproducible without a prerelease dependency on npm.
-const archive = "vendor/qavvi-capsules-0.31.0-rc.1.tgz";
-const expected = "ae213917c6e12906ec6e0af0a45f87cccaa495eca665c57a5c3ff104a36ed427";
+const archive = "vendor/qavvi-capsules-0.31.0-rc.3.tgz";
+const expected = "7b40f5ef4471643b2bbf63753a99af8246af4f252a7acc41dfb80db4e4b2f6fa";
 if (createHash("sha256").update(readFileSync(archive)).digest("hex") !== expected)
   throw Error("Unexpected Capsules release artifact");
 

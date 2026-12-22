@@ -14,6 +14,10 @@ globalThis.fetch = async (url, { body, redirect, credentials }) => {
       result: mode === "network" ? "wrong-genesis" : record.genesisHash });
   }
   if (method !== "getMultipleAccounts") throw Error("Unexpected RPC");
+  if (mode === "expire") {
+    const later = Date.now() + 3600 * 1000;
+    Date.now = () => later;
+  }
   const result = {
     context: { slot: record.slot + 10 },
     value: [record.account, null],
