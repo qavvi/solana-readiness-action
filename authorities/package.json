@@ -1,0 +1,21 @@
+{
+  "name": "qavvi-solana-authorities-action",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Check a pinned Solana authority lock with recorded accounts or one finalized RPC observation.",
+  "author": "Qavvi Dev <hello@qavvi.xyz>",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check:dist": "node scripts/build.mjs --check",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@qavvi/capsules": "file:vendor/qavvi-capsules-0.31.0-rc.1.tgz"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -6,6 +6,8 @@ Check whether a signed Solana transaction would still fit if every signer moved 
 
 A [recorded Ed25519 transfer](fixtures/legacy-transfer.bin) uses 215 bytes today. Its projected size is 3,898 bytes, leaving 4,294 bytes under the SDK's 8,192-byte limit. Add a new instruction or signer and the same check can flag a size regression in a pull request.
 
+To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
+
 ## Check a transaction in CI
 
 Save a public, expired transaction fixture at `fixtures/transfer.bin` and add `.github/workflows/solana-readiness.yml`. Use a complete signed transaction in binary form, including signatures. You can use the [legacy fixture](fixtures/legacy-transfer.bin) above to try the workflow.

@@ -1,0 +1,22 @@
+{
+  "format": "qavvi.authorities.v1",
+  "genesisHash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+  "slot": 484765545,
+  "entries": [
+    {
+      "address": "F1GWmp725bKSEuMkc2sqiMyrzR3WqdbsGsmYoR1mpump",
+      "fields": {
+        "Extension MetadataPointer": "present",
+        "Extension TokenMetadata": "present",
+        "Freeze": null,
+        "Metadata address": "F1GWmp725bKSEuMkc2sqiMyrzR3WqdbsGsmYoR1mpump",
+        "Metadata pointer": null,
+        "Mint": null,
+        "Update metadata": null,
+        "decimals": "6",
+        "kind": "mint",
+        "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+      }
+    }
+  ]
+}

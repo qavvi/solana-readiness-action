@@ -1,0 +1,53 @@
+name: Qavvi Solana Authority Check
+author: Qavvi Dev
+description: Check Solana authority settings and program bytes against a pinned lock, offline by default.
+
+inputs:
+  lock:
+    description: Workspace path to the reviewed Qavvi authority lock.
+    required: true
+  sha256:
+    description: Independently pinned SHA-256 of the exact lock file, in lowercase hexadecimal.
+    required: true
+  record:
+    description: Workspace path to a raw Qavvi account snapshot or array in lock order. Required offline.
+    required: false
+  live:
+    description: Use Solana public finalized RPC reads in place of a snapshot. Incompatible with record.
+    default: 'false'
+  network:
+    description: Expected Solana network, either mainnet or devnet.
+    default: mainnet
+  min-slot:
+    description: Optional positive integer slot floor, in addition to the lock slot.
+    required: false
+
+outputs:
+  passed:
+    description: Whether all checks passed with complete matching evidence.
+  issues:
+    description: Comma-separated fixed issue codes, empty on success.
+  source:
+    description: Source of a completed comparison, either record or live.
+  network:
+    description: Network selected for a completed comparison.
+  baseline-slot:
+    description: Slot of the pinned observation.
+  slot:
+    description: Observed slot of the accounts under review.
+  accounts:
+    description: Number of checked accounts.
+  changed-accounts:
+    description: Count of accounts whose pinned fields changed.
+  changed-fields:
+    description: Total number of added, removed or changed fields.
+  deployment-changed:
+    description: Whether any program allocation, hash, deployment slot or ProgramData address changed.
+  incomplete-accounts:
+    description: Count of accounts with unsupported authority fields.
+  complete:
+    description: Whether all observations have recognized authority fields.
+
+runs:
+  using: node24
+  main: dist/index.mjs

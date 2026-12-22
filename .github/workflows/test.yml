@@ -31,3 +31,37 @@ jobs:
       - name: Assert action outputs
         if: steps.review.outputs.passed != 'true' || steps.review.outputs.remaining-bytes != '4294'
         run: exit 1
+
+  authorities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: authorities
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check:dist
+      - run: npm test
+      - name: Check the saved mint observation without network calls
+        id: review
+        uses: ./authorities
+        with:
+          lock: authorities/fixtures/qavvi.lock.json
+          sha256: '496439788061ba2e593e5c6b6f2b9000c885f9a69fe8592f04813a5f5fd3b47a'
+          record: authorities/fixtures/qavvi.json
+          min-slot: '484765545'
+      - name: Assert authority check outputs
+        if: >-
+          steps.review.outputs.passed != 'true' ||
+          steps.review.outputs.source != 'record' ||
+          steps.review.outputs.slot != '484765545' ||
+          steps.review.outputs.changed-fields != '0' ||
+          steps.review.outputs.complete != 'true'
+        run: exit 1
