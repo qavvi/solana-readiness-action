@@ -8,6 +8,8 @@ A [recorded Ed25519 transfer](fixtures/legacy-transfer.bin) uses 215 bytes today
 
 To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
 
+A program can change its upgrade authority and restore it before the next release. [Check the recorded history](authorities/history) to catch changes in earlier observations and fail a build when the saved slots are too far apart.
+
 ## Check a transaction in CI
 
 Save a public, expired transaction fixture at `fixtures/transfer.bin` and add `.github/workflows/solana-readiness.yml`. Use a complete signed transaction in binary form, including signatures. You can use the [legacy fixture](fixtures/legacy-transfer.bin) above to try the workflow.

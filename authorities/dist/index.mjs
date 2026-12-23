@@ -4823,7 +4823,7 @@ import { isAbsolute, join } from "node:path";
 function requireSafe(ok) {
   if (!ok) throw Error("Unsafe workspace file.");
 }
-function readText(workspace, name, limit) {
+function workspacePath(workspace, name) {
   requireSafe(typeof workspace === "string" && isAbsolute(workspace));
   requireSafe(typeof name === "string" && name.length > 0 && name.length <= 4096 && !/[\x00-\x1f:\\]/.test(name) && !isAbsolute(name));
   let path = realpathSync.native(workspace);
@@ -4833,6 +4833,11 @@ function readText(workspace, name, limit) {
     path = join(path, part);
     requireSafe(!lstatSync(path).isSymbolicLink());
   }
+  requireSafe(realpathSync.native(path) === path);
+  return path;
+}
+function readText(workspace, name, limit) {
+  const path = workspacePath(workspace, name);
   const original = lstatSync(path, { bigint: true });
   requireSafe(original.isFile() && original.nlink === 1n && original.size > 0n && original.size <= BigInt(limit) && realpathSync.native(path) === path);
   const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);

@@ -1,0 +1,68 @@
+name: Qavvi Solana Authority History
+author: Qavvi Dev
+description: Replay a pinned Solana account history offline and require unchanged authorities and bounded sampling gaps.
+
+inputs:
+  lock:
+    description: Workspace-relative path to the reviewed authority lock.
+    required: true
+  sha256:
+    description: Independent lock SHA-256. Use this or all three signed approval inputs.
+    required: false
+  approval:
+    description: Workspace-relative path to the detached ML-DSA-65 approvals of the lock.
+    required: false
+  policy:
+    description: Workspace-relative path to the release approval policy.
+    required: false
+  policy-sha256:
+    description: Independent SHA-256 of the exact approval policy file, in lowercase hexadecimal.
+    required: false
+  history:
+    description: Workspace-relative directory containing only raw JSON account snapshots.
+    required: true
+  history-sha256:
+    description: Independently pinned Qavvi history digest, exactly 64 lowercase hexadecimal characters.
+    required: true
+  from-slot:
+    description: First required slot, at or after the lock baseline.
+    required: true
+  through-slot:
+    description: Last required slot, strictly greater than from-slot.
+    required: true
+  max-slot-gap:
+    description: Largest allowed distance between consecutive observations across the required window.
+    required: true
+  network:
+    description: Expected network for all records, either mainnet or devnet.
+    default: mainnet
+
+outputs:
+  passed:
+    description: Whether all checks passed.
+  issues:
+    description: Comma-separated issue codes, empty on success.
+  first-slot:
+    description: Earliest observed slot.
+  last-slot:
+    description: Latest observed slot.
+  slots:
+    description: Number of distinct observed slots.
+  files:
+    description: Number of snapshot files.
+  largest-gap:
+    description: Largest slot distance between consecutive observations crossing the requested window.
+  gap-count:
+    description: Number of those distances above max-slot-gap.
+  authorities-matched:
+    description: Whether every observed slot matched the authority lock.
+  coverage-matched:
+    description: Whether the history spanned the required window within the allowed gap.
+  approval-count:
+    description: Number of distinct verified approval keys in signed mode.
+  approval-sequence:
+    description: Verified release sequence in signed mode.
+
+runs:
+  using: node24
+  main: dist/index.mjs

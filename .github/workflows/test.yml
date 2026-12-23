@@ -83,3 +83,38 @@ jobs:
           steps.approved.outputs.approval-count != '2' ||
           steps.approved.outputs.approval-sequence != '17'
         run: exit 1
+      - name: Prepare synthetic two-slot history from the saved mint fixture
+        run: |
+          node --input-type=module <<'NODE'
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+          const sample = JSON.parse(readFileSync('fixtures/qavvi.json', 'utf8'));
+          mkdirSync('history-check');
+          for (const slot of [sample.slot, sample.slot + 1]) {
+            const text = JSON.stringify({ ...sample, slot }) + '\n';
+            writeFileSync('history-check/' + slot + '.json', text, { flag: 'wx' });
+          }
+          NODE
+      - name: Replay the pinned synthetic history offline
+        id: history
+        uses: ./authorities/history
+        with:
+          lock: authorities/fixtures/qavvi.lock.json
+          sha256: '496439788061ba2e593e5c6b6f2b9000c885f9a69fe8592f04813a5f5fd3b47a'
+          history: authorities/history-check
+          history-sha256: 'c334ed3c52058cb30bf56801ced4ab7ca01e7d803321c055f41e6558546b8ba6'
+          from-slot: '484765545'
+          through-slot: '484765546'
+          max-slot-gap: '1'
+      - name: Assert synthetic history outputs
+        if: >-
+          steps.history.outputs.passed != 'true' ||
+          steps.history.outputs.issues != '' ||
+          steps.history.outputs.first-slot != '484765545' ||
+          steps.history.outputs.last-slot != '484765546' ||
+          steps.history.outputs.slots != '2' ||
+          steps.history.outputs.files != '2' ||
+          steps.history.outputs.largest-gap != '1' ||
+          steps.history.outputs.gap-count != '0' ||
+          steps.history.outputs.authorities-matched != 'true' ||
+          steps.history.outputs.coverage-matched != 'true'
+        run: exit 1

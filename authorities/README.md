@@ -4,6 +4,10 @@ Stop a release when a program's code or upgrade key changes. Watch a token's min
 
 Choose how to approve the lock. Pin its SHA-256 directly, or require ML-DSA-65 signatures under a separately pinned release policy. The action compares a saved observation offline by default. Set `live` explicitly for a fresh read of the pinned public accounts. Both modes run in Node 24 without a wallet, signing key, GitHub token or dependency installation on the runner.
 
+## Check a period of time
+
+This action checks one observation. Use the [authority history action](history) for a pinned collection of observations. It checks earlier changes even if the latest observation matches, and enforces your slot range and maximum gap. It cannot establish what happened between samples.
+
 ## Reproduce a historical check
 
 In this repository the [CI workflow](../.github/workflows/test.yml) compares the [Qavvi mint observation](fixtures/qavvi.json) at mainnet slot 484,765,545 against its [reviewed lock](fixtures/qavvi.lock.json). Run the same check from the repository root on macOS or Linux with Node 24.
@@ -124,7 +128,7 @@ npm run check:dist
 npm test
 ```
 
-After source changes, run `npm run build` and commit the bundle and notices together. This sub-action uses the vendored `@qavvi/capsules` 0.31.0-rc.3 archive. The [build](scripts/build.mjs) checks its SHA-256 and npm checks its lockfile integrity. The [root transaction action](../README.md) remains on 0.30.1.
+After source changes, run `npm run build` and commit the bundle and notices together. This sub-action uses the vendored `@qavvi/capsules` 0.31.0-rc.7 archive. The [build](scripts/build.mjs) checks its SHA-256 and npm checks its lockfile integrity. The [root transaction action](../README.md) remains on 0.30.1.
 
 The CI smoke test creates disposable signers and a temporary policy pin to test the workflow interface. A deployment workflow must receive its pin from protected configuration.
 

@@ -13,7 +13,7 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@qavvi/capsules": "file:vendor/qavvi-capsules-0.31.0-rc.3.tgz"
+    "@qavvi/capsules": "file:vendor/qavvi-capsules-0.31.0-rc.7.tgz"
   },
   "devDependencies": {
     "@noble/post-quantum": "0.7.1",
