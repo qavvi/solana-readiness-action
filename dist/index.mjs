@@ -5222,6 +5222,7 @@ function assessReadiness(wire, policy = {}) {
 }
 
 // src/read.mjs
+import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -5231,55 +5232,67 @@ import {
   readSync,
   realpathSync
 } from "node:fs";
-import { join } from "node:path";
-function readFile(root, name, limit) {
-  if (!name || /[\x00-\x1f:\\]/.test(name)) throw Error();
+import { isAbsolute, join } from "node:path";
+function readFile(root, name, limit, sha2562) {
+  if (!name || name.length > 4096 || /[\x00-\x1f:\\]/.test(name) || isAbsolute(name)) throw Error();
   let path = root;
   for (const segment of name.split("/")) {
     if (!segment || segment === "..") throw Error();
     path = join(path, segment);
     if (lstatSync(path).isSymbolicLink()) throw Error();
   }
+  const original = lstatSync(path, { bigint: true });
+  if (!original.isFile() || original.nlink !== 1n || original.size < 1n || original.size > BigInt(limit) || realpathSync.native(path) !== path) throw Error();
   const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = fstatSync(file);
-    if (!stat.isFile() || stat.size < 1 || stat.size > limit) throw Error();
-    const bytes = new Uint8Array(stat.size);
+    let checkFile = function() {
+      const stat = fstatSync(file, { bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== original.dev || stat.ino !== original.ino || stat.size !== original.size || stat.ctimeNs !== original.ctimeNs || realpathSync.native(path) !== path) throw Error();
+    };
+    checkFile();
+    const bytes = new Uint8Array(Number(original.size));
     let pos = 0;
     while (pos < bytes.length) {
       const count2 = readSync(file, bytes, pos, bytes.length - pos);
       if (!count2) throw Error();
       pos += count2;
     }
-    if (fstatSync(file).size !== bytes.length) throw Error();
-    return bytes;
+    checkFile();
+    if (sha2562 && createHash("sha256").update(bytes).digest("hex") !== sha2562) throw Error();
+    return { bytes, id: original.dev + ":" + original.ino };
   } finally {
     closeSync(file);
   }
 }
-function readRecord(root, name) {
-  const raw = readFile(root, name, 512 * 1024);
+var jsonLimit = 512 * 1024;
+function parseRecord(raw) {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
 }
-function readInputs(workspace, transaction, record) {
-  const root = realpathSync(workspace);
-  if (transaction.toLowerCase().endsWith(".json")) {
-    if (record) throw Error();
-    const snapshot = readRecord(root, transaction);
-    return { wire: signedBytesFromRecord(snapshot), snapshot };
-  }
+function readInputs(workspace, transaction, record, sha2562) {
+  if (!isAbsolute(workspace)) throw Error();
+  const root = realpathSync.native(workspace);
+  const json = transaction.toLowerCase().endsWith(".json");
+  if (json && record) throw Error();
+  const file = readFile(root, transaction, json ? jsonLimit : 8192, sha2562);
+  const extra = record ? readFile(root, record, jsonLimit) : void 0;
+  const snapshot = json ? parseRecord(file.bytes) : extra ? parseRecord(extra.bytes) : void 0;
   return {
-    wire: readFile(root, transaction, 8192),
-    snapshot: record ? readRecord(root, record) : void 0
+    wire: json ? signedBytesFromRecord(snapshot) : file.bytes,
+    snapshot,
+    files: extra ? [file.id, extra.id] : [file.id]
   };
 }
 
 // src/index.mjs
 var descriptions = {
-  "invalid-policy": "Choose true or false for each flag and an integer from 0 to 8192 for min-free.",
+  "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. An optional baseline-sha256 needs 64 lowercase hex digits.",
   "invalid-input": "Check the workspace path, size and file format. Use a separate record only with signed binary input.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
+  "invalid-baseline": "Check the separate baseline file, its checksum, signed bytes and any included snapshot.",
+  "baseline-execution-failed": "The baseline snapshot reports failed execution.",
+  "baseline-projection-unavailable": "The baseline needs resolved lookup tables and a supported v2 layout.",
+  "growth-exceeded": "The projected transaction grew by more bytes than max-growth allows.",
   "execution-failed": "The supplied snapshot reports failed execution.",
   "replay-unavailable": "Provide a matching snapshot for a supported transfer with verifiable balance changes.",
   "projection-unavailable": "Resolve lookup tables and check the v2 account and instruction limits.",
@@ -5293,23 +5306,62 @@ function flag(name) {
   if (value !== "true" && value !== "false") throw Error();
   return value === "true";
 }
+function byteLimit(value) {
+  if (!/^(0|[1-9][0-9]{0,3})$/.test(value) || Number(value) > 8192) throw Error();
+  return Number(value);
+}
+function comparisonPolicy() {
+  const baseline = process.env.INPUT_BASELINE;
+  const growth = process.env["INPUT_MAX-GROWTH"];
+  const sha2562 = process.env["INPUT_BASELINE-SHA256"];
+  if (!baseline && !growth && !sha2562) return null;
+  if (!baseline || sha2562 && !/^[a-f0-9]{64}$/.test(sha2562)) throw Error();
+  return { baseline, maxGrowth: byteLimit(growth), sha256: sha2562 };
+}
+function compare({ baseline, maxGrowth, sha256: sha2562 }, files, tx, issues) {
+  const prior = readInputs(process.env.GITHUB_WORKSPACE, baseline, void 0, sha2562);
+  if (files.includes(prior.files[0])) throw Error();
+  const before = inspectReadiness(prior.wire);
+  if (prior.snapshot !== void 0) {
+    const replay2 = verifyReadinessExecution(prior.wire, prior.snapshot);
+    if (replay2.execution === "failed") issues.push("baseline-execution-failed");
+  }
+  if (!before.projection) issues.push("baseline-projection-unavailable");
+  const metrics = {
+    "baseline-pinned": Boolean(sha2562),
+    "baseline-format": before.format,
+    "baseline-signatures-verified": before.signaturesVerified,
+    "baseline-wire-bytes": before.wireBytes,
+    "baseline-projected-bytes": before.projection?.wireBytes ?? "",
+    "baseline-remaining-bytes": before.projection?.remainingBytes ?? "",
+    "projected-growth-bytes": "",
+    "growth-remaining-bytes": ""
+  };
+  if (before.projection && tx.projection) {
+    const growth = tx.projection.wireBytes - before.projection.wireBytes;
+    metrics["projected-growth-bytes"] = growth;
+    metrics["growth-remaining-bytes"] = maxGrowth - growth;
+    if (growth > maxGrowth) issues.push("growth-exceeded");
+  }
+  return metrics;
+}
 function evaluate() {
   let stage = "invalid-policy";
   try {
-    const free = process.env["INPUT_MIN-FREE"] ?? "0";
-    if (!/^(0|[1-9][0-9]{0,3})$/.test(free) || Number(free) > 8192) throw Error();
+    const free = byteLimit(process.env["INPUT_MIN-FREE"] ?? "0");
+    const policy = comparisonPolicy();
     const requireMlDsa44 = flag("REQUIRE-ML");
     const requirePayer = flag("REQUIRE-ML-PAYER");
     const requireReplay = flag("REQUIRE-REPLAY");
     stage = "invalid-input";
-    const { wire, snapshot } = readInputs(
+    const { wire, snapshot, files } = readInputs(
       process.env.GITHUB_WORKSPACE,
       process.env.INPUT_TRANSACTION,
       process.env.INPUT_RECORD
     );
     stage = "invalid-transaction";
     const { inspection: tx, issues } = assessReadiness(wire, {
-      minFreeBytes: Number(free),
+      minFreeBytes: free,
       requireMlDsa44
     });
     if (requirePayer && tx.feePayerScheme !== "ML-DSA-44" && !requireMlDsa44) {
@@ -5330,12 +5382,19 @@ function evaluate() {
       "remaining-bytes": tx.projection?.remainingBytes ?? "",
       "balance-replay-verified": replay2?.balanceReplayVerified ?? false
     };
-    return { metrics, issues, free, hasRecord: Boolean(replay2) };
+    if (policy) {
+      stage = "invalid-baseline";
+      Object.assign(metrics, compare(policy, files, tx, issues));
+    }
+    return { metrics, issues, free, hasRecord: Boolean(replay2), maxGrowth: policy?.maxGrowth };
   } catch {
     return { issues: [stage] };
   }
 }
-function report({ issues, metrics, free, hasRecord }) {
+function displayBytes(bytes) {
+  return bytes === "" ? "Unavailable" : bytes;
+}
+function report({ issues, metrics, free, hasRecord, maxGrowth }) {
   const passed = issues.length === 0;
   const outputs = { passed, issues: issues.join(","), ...metrics };
   const rows = ["## Solana readiness " + (passed ? "passed" : "failed"), ""];
@@ -5348,13 +5407,29 @@ function report({ issues, metrics, free, hasRecord }) {
       "| Signed transaction | " + m.format + ", " + m["wire-bytes"] + " bytes |",
       "| Fee payer | " + m["fee-payer-scheme"] + " |",
       "| Verified signatures | " + m["ml-dsa-44"] + " ML-DSA-44, " + m.ed25519 + " Ed25519 |",
-      "| Projected v2 bytes | " + (m["projected-bytes"] || "Unavailable") + " |",
-      "| Remaining bytes | " + (m["remaining-bytes"] === "" ? "Unavailable" : m["remaining-bytes"]) + " |",
+      "| Projected v2 bytes | " + displayBytes(m["projected-bytes"]) + " |",
+      "| Remaining bytes | " + displayBytes(m["remaining-bytes"]) + " |",
       "| Required free bytes | " + free + " |",
       "| Balance replay | " + replay2 + " |",
-      "",
-      "The projection assumes ML-DSA-44 for all signers and an 8192-byte limit. This offline check cannot establish finality."
+      ""
     );
+    if (maxGrowth !== void 0) rows.push(
+      "### Projected size comparison",
+      "",
+      "| Bytes | Baseline | Candidate |",
+      "| --- | ---: | ---: |",
+      "| Signed | " + m["baseline-wire-bytes"] + " | " + m["wire-bytes"] + " |",
+      "| Projected v2 | " + displayBytes(m["baseline-projected-bytes"]) + " | " + displayBytes(m["projected-bytes"]) + " |",
+      "| Remaining | " + displayBytes(m["baseline-remaining-bytes"]) + " | " + displayBytes(m["remaining-bytes"]) + " |",
+      "",
+      "| Projected growth (bytes) | Allowed | Remaining |",
+      "| ---: | ---: | ---: |",
+      "| " + displayBytes(m["projected-growth-bytes"]) + " | " + maxGrowth + " | " + displayBytes(m["growth-remaining-bytes"]) + " |",
+      "",
+      "Baseline signatures verified. " + (m["baseline-pinned"] ? "File checksum matched." : "No file checksum supplied."),
+      ""
+    );
+    rows.push("The projection assumes ML-DSA-44 for all signers and an 8192-byte limit. This offline check cannot establish finality.");
   }
   for (const issue of issues) {
     rows.push("", "- " + descriptions[issue]);

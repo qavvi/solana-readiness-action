@@ -6,6 +6,8 @@ Check whether a signed Solana transaction would still fit if every signer moved 
 
 A [recorded Ed25519 transfer](fixtures/legacy-transfer.bin) uses 215 bytes today. Its projected size is 3,898 bytes, leaving 4,294 bytes under the SDK's 8,192-byte limit. Add a new instruction or signer and the same check can flag a size regression in a pull request.
 
+To catch changes before they use up the remaining space, [compare two signed transactions](#limit-growth-against-a-reviewed-transaction) and set a maximum increase in projected bytes.
+
 To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
 
 A program can change its upgrade authority and restore it before the next release. [Check the recorded history](authorities/history) to catch changes in earlier observations and fail a build when the saved slots are too far apart.
@@ -35,6 +37,37 @@ jobs:
 
 For production workflows, pin the action to a reviewed [release commit SHA](https://github.com/qavvi/solana-readiness-action/releases). The bundled Node 24 action reads fixture data directly. It needs no project dependency installation, RPC, wallet or secrets. It never signs or broadcasts a transaction. Its report contains aggregate metrics and fixed issue codes. Keep keys, private data and still-spendable transactions out of your repository.
 
+## Limit growth against a reviewed transaction
+
+Keep a signed example of the previous release as `baseline`. Set `max-growth` to the number of extra bytes the new transaction may use after both transactions are projected to all ML-DSA-44 signers. Use `'0'` to allow only an unchanged or smaller projection. Omit both inputs to keep the single-transaction check.
+
+This example runs in a checkout of this repository, as in [the CI workflow](.github/workflows/test.yml). In another repository, use `qavvi/solana-readiness-action@` followed by a reviewed commit SHA that includes these inputs. The original `v1.0.0` release predates the comparison.
+
+```yaml
+- name: Check the transfer against the reviewed legacy fixture
+  uses: ./
+  with:
+    transaction: fixtures/readiness-transfer.json
+    baseline: fixtures/legacy-transfer.bin
+    baseline-sha256: 'b38f7be43f37e44d2e565694d596abddc22f94d8e89327565ca18ad103fd4424'
+    max-growth: '0'
+    min-free: '4294'
+    require-ml: 'true'
+    require-replay: 'true'
+```
+
+| Bytes | Baseline | Candidate |
+| --- | ---: | ---: |
+| Signed | 215 | 3,898 |
+| Projected v2 | 3,898 | 3,898 |
+| Remaining | 4,294 | 4,294 |
+
+Both projections are the same size, so the zero-growth check passes. If an instruction adds 24 projected bytes under a 16-byte allowance, the action fails with `growth-exceeded` and reports `-8` bytes left in that allowance. The candidate must also fit the absolute limit and preserve `min-free`. The baseline may start over the limit so you can measure a repair.
+
+The action independently verifies both sets of signatures and checks each supplied JSON snapshot for consistency. A failed execution or unavailable projection on either side fails the check. Signer requirements and required balance replay apply only to the candidate. Choose fixtures for the same operation. This check compares sizes and cannot establish that the instructions do equivalent work.
+
+For a release gate, pin the reviewed baseline with `baseline-sha256`. Obtain the value with `shasum -a 256 fixtures/legacy-transfer.bin` on a trusted checkout. Keep the expected value and policy in a protected workflow or another independently reviewed source. Recomputing the expected value from a pull request would allow the change to replace its own baseline. Without a pin, any valid signed fixture in that path can serve as the baseline.
+
 ## Tighten the policy as you migrate
 
 By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 layout fits. To require a migrated fee payer first, set `require-ml-payer` to `'true'`. To require every signature to use ML-DSA-44 and check a recorded transfer's balances, use the stricter step below with a copy of [this public Edgenet snapshot](fixtures/readiness-transfer.json).
@@ -51,12 +84,15 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | --- | --- | --- |
 | `transaction` | Required | Signed transaction bytes up to 8,192 bytes, or a `.json` file containing the [getTransaction](https://solana.com/docs/rpc/http/gettransaction) result object with base64 encoding. Omit the outer JSON-RPC envelope. |
 | `record` | Empty | Optional JSON result to match against independently supplied signed binary bytes. |
+| `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
+| `baseline-sha256` | Empty | Optional 64-character lowercase SHA-256 hex digest of the entire baseline file, including any JSON whitespace. Requires `baseline` and `max-growth`. |
+| `max-growth` | Empty | Largest allowed increase in projected bytes, from 0 to 8192 inclusive. Requires `baseline`. |
 | `min-free` | `0` | Minimum free bytes after projection. Accepts integers from 0 to 8192 inclusive. |
 | `require-ml-payer` | `false` | Require an ML-DSA-44 fee payer. Other signers may use Ed25519. |
 | `require-ml` | `false` | Require ML-DSA-44 for all current signers, including the payer. |
 | `require-replay` | `false` | Require a matching record with a supported local balance calculation. |
 
-Use workspace-relative paths with forward slashes. Symlinks, parent path segments and JSON files over 512 KiB are rejected. Flags accept `true` or `false`.
+Use workspace-relative paths up to 4,096 characters with forward slashes. Symlinks, hard links, parent path segments and JSON files over 512 KiB are rejected. The baseline must be a different file from the transaction and any separate record. Flags accept `true` or `false`. Write byte limits as decimal integers without signs, whitespace or leading zeros.
 
 ## Read the results
 
@@ -70,7 +106,19 @@ The job summary shows the measured and projected sizes side by side. The action 
 | `wire-bytes`, `projected-bytes`, `remaining-bytes` | Actual size, estimate and remaining space. Negative space means over budget. Unavailable projections leave the last two fields empty. |
 | `balance-replay-verified` | Whether supported balance changes were recomputed from a supplied record. |
 
+Comparisons add the following outputs. With either projection unavailable, both growth fields are empty.
+
+| Outputs | Meaning |
+| --- | --- |
+| `baseline-format`, `baseline-signatures-verified` | Baseline wire format and signature verification result. |
+| `baseline-pinned` | True when the supplied checksum matched, false when omitted. |
+| `baseline-wire-bytes`, `baseline-projected-bytes`, `baseline-remaining-bytes` | Baseline signed size, projected size and projected free space. The last two are empty if unavailable. |
+| `projected-growth-bytes` | Candidate projected bytes minus baseline projected bytes. A negative number is a reduction. |
+| `growth-remaining-bytes` | `max-growth` minus projected growth. A negative result means the growth allowance was exceeded. The separate `remaining-bytes` output still measures the absolute size limit. |
+
 An invalid signature fails with `invalid-transaction`. Other input errors use `invalid-input`, `invalid-policy` or `invalid-record`. Size failures use `projection-unavailable`, `over-limit` or `insufficient-room`. Signer policies use `payer-not-ml` or `ed25519-present`. A failed transaction in the snapshot always fails with `execution-failed`. Required replay without a supported snapshot fails with `replay-unavailable`.
+
+A missing comparison input or malformed checksum uses `invalid-policy`. An unsafe baseline path, mismatched checksum, bad signature or inconsistent baseline record returns only `passed=false` and `issues=invalid-baseline`. Other comparison failures use `baseline-execution-failed`, `baseline-projection-unavailable` or `growth-exceeded` and retain the available metrics.
 
 ## Scope
 

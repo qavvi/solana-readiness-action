@@ -1,6 +1,6 @@
 name: Qavvi Solana Readiness
 author: Qavvi Dev
-description: Verify a signed Solana transaction offline and check its projected size with ML-DSA-44 signers.
+description: Verify signed Solana transactions offline and limit projected size and growth with ML-DSA-44 signers.
 branding:
   icon: shield
   color: green
@@ -11,6 +11,15 @@ inputs:
     required: true
   record:
     description: Optional path to a getTransaction JSON result for matching a separate signed binary.
+    required: false
+  baseline:
+    description: Separate signed binary or getTransaction JSON result for comparison. Requires max-growth.
+    required: false
+  baseline-sha256:
+    description: Optional lowercase SHA-256 hex digest of the entire baseline file. Requires baseline and max-growth.
+    required: false
+  max-growth:
+    description: Maximum projected byte increase over the baseline, from 0 to 8192 inclusive. Requires baseline.
     required: false
   min-free:
     description: Minimum projected bytes left under the SDK's 8192-byte v2 limit.
@@ -48,6 +57,22 @@ outputs:
     description: Projected free bytes, negative over the limit or empty if unavailable.
   balance-replay-verified:
     description: Whether the SDK recomputed balance changes from a supported snapshot.
+  baseline-pinned:
+    description: Whether the baseline matched a supplied file checksum.
+  baseline-format:
+    description: Baseline transaction format (legacy, v0 or v2).
+  baseline-signatures-verified:
+    description: True after verification of all required baseline signatures.
+  baseline-wire-bytes:
+    description: Size of the signed baseline transaction in bytes.
+  baseline-projected-bytes:
+    description: Projected all-ML-DSA-44 baseline size in bytes, empty if unavailable.
+  baseline-remaining-bytes:
+    description: Projected baseline free bytes, negative over the limit or empty if unavailable.
+  projected-growth-bytes:
+    description: Candidate projected bytes minus baseline projected bytes, empty if either projection is unavailable.
+  growth-remaining-bytes:
+    description: Max-growth minus projected growth, negative if exceeded or empty if growth is unavailable.
 
 runs:
   using: node24

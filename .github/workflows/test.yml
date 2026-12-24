@@ -20,16 +20,26 @@ jobs:
       - run: npm run build
       - run: git diff --exit-code -- dist
       - run: npm test
-      - name: Check the recorded transfer
+      - name: Check the recorded transfer against the reviewed legacy fixture
         id: review
         uses: ./
         with:
           transaction: fixtures/readiness-transfer.json
+          baseline: fixtures/legacy-transfer.bin
+          baseline-sha256: 'b38f7be43f37e44d2e565694d596abddc22f94d8e89327565ca18ad103fd4424'
+          max-growth: '0'
           min-free: '4294'
           require-ml: 'true'
           require-replay: 'true'
       - name: Assert action outputs
-        if: steps.review.outputs.passed != 'true' || steps.review.outputs.remaining-bytes != '4294'
+        if: >-
+          steps.review.outputs.passed != 'true' ||
+          steps.review.outputs.remaining-bytes != '4294' ||
+          steps.review.outputs.baseline-signatures-verified != 'true' ||
+          steps.review.outputs.baseline-pinned != 'true' ||
+          steps.review.outputs.baseline-projected-bytes != '3898' ||
+          steps.review.outputs.projected-growth-bytes != '0' ||
+          steps.review.outputs.growth-remaining-bytes != '0'
         run: exit 1
 
   authorities:
