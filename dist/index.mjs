@@ -5283,11 +5283,47 @@ function readInputs(workspace, transaction, record, sha2562) {
   };
 }
 
+// node_modules/@qavvi/capsules/examples/solana/benchmark-stats.mjs
+var elapsed = ["acceptMs", "processedMs", "confirmedMs", "finalizedMs"];
+var measurements = [
+  "signMs",
+  "verifyMs",
+  ...elapsed,
+  "wireBytes",
+  "base64Bytes",
+  "messageBytes",
+  "signatureBytes",
+  "feeLamports",
+  "computeUnitsConsumed"
+];
+
+// node_modules/@qavvi/capsules/src/capsules/benchmark.js
+var mlBytes = 1 + 1 + 1312 + 2420;
+var edBytes = 1 + 64;
+function planSignerBudget({ messageBytes, mlDsa44, ed25519: ed255192 = 0 }) {
+  if (!Number.isSafeInteger(messageBytes) || messageBytes < 1 || messageBytes > 65535 || ![mlDsa44, ed255192].every((n) => Number.isSafeInteger(n) && n >= 0) || mlDsa44 + ed255192 < 1 || mlDsa44 + ed255192 > 12) {
+    throw Error("Expected a v2 message length and 1 to 12 signers.");
+  }
+  const signerBytes = mlDsa44 * mlBytes + ed255192 * edBytes;
+  const wireBytes = messageBytes + signerBytes;
+  return Object.freeze({
+    messageBytes,
+    mlDsa44,
+    ed25519: ed255192,
+    signerBytes,
+    wireBytes,
+    limitBytes: SIMD_0759.maxBytes,
+    remainingBytes: SIMD_0759.maxBytes - wireBytes,
+    fitsSizeLimit: wireBytes <= SIMD_0759.maxBytes
+  });
+}
+
 // src/index.mjs
 var descriptions = {
   "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. An optional baseline-sha256 needs 64 lowercase hex digits.",
   "invalid-input": "Check the workspace path, size and file format. Use a separate record only with signed binary input.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
+  "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
   "invalid-baseline": "Check the separate baseline file, its checksum, signed bytes and any included snapshot.",
   "baseline-execution-failed": "The baseline snapshot reports failed execution.",
@@ -5317,6 +5353,30 @@ function comparisonPolicy() {
   if (!baseline && !growth && !sha2562) return null;
   if (!baseline || sha2562 && !/^[a-f0-9]{64}$/.test(sha2562)) throw Error();
   return { baseline, maxGrowth: byteLimit(growth), sha256: sha2562 };
+}
+function projectPlan(input, tx) {
+  if (input.length >= tx.signers.length * "ML-DSA-44,".length) throw Error();
+  const schemes = input.split(",");
+  if (schemes.length !== tx.signers.length) throw Error();
+  let mlDsa44 = 0;
+  for (const [index, scheme] of schemes.entries()) {
+    if (scheme === "ML-DSA-44") mlDsa44++;
+    else if (scheme !== "Ed25519" || tx.signers[index].scheme !== "Ed25519") throw Error();
+  }
+  const ed255192 = schemes.length - mlDsa44;
+  const budget = tx.projection && planSignerBudget({
+    messageBytes: tx.projection.messageBytes,
+    mlDsa44,
+    ed25519: ed255192
+  });
+  return {
+    "plan-fee-payer-scheme": schemes[0],
+    "plan-ml-dsa-44": mlDsa44,
+    "plan-ed25519": ed255192,
+    "plan-projected-bytes": budget?.wireBytes ?? "",
+    "plan-remaining-bytes": budget?.remainingBytes ?? "",
+    "plan-fits": budget?.fitsSizeLimit ?? ""
+  };
 }
 function compare({ baseline, maxGrowth, sha256: sha2562 }, files, tx, issues) {
   const prior = readInputs(process.env.GITHUB_WORKSPACE, baseline, void 0, sha2562);
@@ -5382,6 +5442,11 @@ function evaluate() {
       "remaining-bytes": tx.projection?.remainingBytes ?? "",
       "balance-replay-verified": replay2?.balanceReplayVerified ?? false
     };
+    const plan = process.env["INPUT_SIGNER-PLAN"];
+    if (plan) {
+      stage = "invalid-signer-plan";
+      Object.assign(metrics, projectPlan(plan, tx));
+    }
     if (policy) {
       stage = "invalid-baseline";
       Object.assign(metrics, compare(policy, files, tx, issues));
@@ -5413,6 +5478,19 @@ function report({ issues, metrics, free, hasRecord, maxGrowth }) {
       "| Balance replay | " + replay2 + " |",
       ""
     );
+    if (m["plan-fee-payer-scheme"]) rows.push(
+      "### Signer migration plan",
+      "",
+      "| Estimate | Result |",
+      "| --- | --- |",
+      "| Planned fee payer | " + m["plan-fee-payer-scheme"] + " |",
+      "| Planned signers | " + m["plan-ml-dsa-44"] + " ML-DSA-44, " + m["plan-ed25519"] + " Ed25519 |",
+      "| Planned v2 bytes | " + displayBytes(m["plan-projected-bytes"]) + " |",
+      "| Planned remaining bytes | " + displayBytes(m["plan-remaining-bytes"]) + " |",
+      "",
+      "The plan estimates size only. Signer requirements still check actual signatures.",
+      ""
+    );
     if (maxGrowth !== void 0) rows.push(
       "### Projected size comparison",
       "",
@@ -5429,7 +5507,8 @@ function report({ issues, metrics, free, hasRecord, maxGrowth }) {
       "Baseline signatures verified. " + (m["baseline-pinned"] ? "File checksum matched." : "No file checksum supplied."),
       ""
     );
-    rows.push("The projection assumes ML-DSA-44 for all signers and an 8192-byte limit. This offline check cannot establish finality.");
+    const scope = m["plan-fee-payer-scheme"] ? "The release policy for size and growth" : "The projection";
+    rows.push(scope + " assumes ML-DSA-44 for all signers and an 8192-byte limit. This offline check cannot establish finality.");
   }
   for (const issue of issues) {
     rows.push("", "- " + descriptions[issue]);

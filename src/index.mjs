@@ -1,11 +1,13 @@
 import { appendFileSync } from "node:fs";
 import { assessReadiness, inspectReadiness, verifyReadinessExecution } from "@qavvi/capsules/readiness";
 import { readInputs } from "./read.mjs";
+import { planSignerBudget } from "@qavvi/capsules/benchmark";
 
 const descriptions = {
   "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. An optional baseline-sha256 needs 64 lowercase hex digits.",
   "invalid-input": "Check the workspace path, size and file format. Use a separate record only with signed binary input.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
+  "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
   "invalid-baseline": "Check the separate baseline file, its checksum, signed bytes and any included snapshot.",
   "baseline-execution-failed": "The baseline snapshot reports failed execution.",
@@ -38,6 +40,31 @@ function comparisonPolicy() {
   if (!baseline && !growth && !sha256) return null;
   if (!baseline || (sha256 && !/^[a-f0-9]{64}$/.test(sha256))) throw Error();
   return { baseline, maxGrowth: byteLimit(growth), sha256 };
+}
+
+function projectPlan(input, tx) {
+  // Bound the input by verified signer count before splitting.
+  if (input.length >= tx.signers.length * "ML-DSA-44,".length) throw Error();
+  const schemes = input.split(",");
+  if (schemes.length !== tx.signers.length) throw Error();
+  let mlDsa44 = 0;
+  for (const [index, scheme] of schemes.entries()) {
+    if (scheme === "ML-DSA-44") mlDsa44++;
+    else if (scheme !== "Ed25519" || tx.signers[index].scheme !== "Ed25519") throw Error();
+  }
+  const ed25519 = schemes.length - mlDsa44;
+  // The classic message length is not the v2 envelope length. Respect unavailable layouts.
+  const budget = tx.projection && planSignerBudget({
+    messageBytes: tx.projection.messageBytes, mlDsa44, ed25519,
+  });
+  return {
+    "plan-fee-payer-scheme": schemes[0],
+    "plan-ml-dsa-44": mlDsa44,
+    "plan-ed25519": ed25519,
+    "plan-projected-bytes": budget?.wireBytes ?? "",
+    "plan-remaining-bytes": budget?.remainingBytes ?? "",
+    "plan-fits": budget?.fitsSizeLimit ?? "",
+  };
 }
 
 function compare({ baseline, maxGrowth, sha256 }, files, tx, issues) {
@@ -109,6 +136,11 @@ function evaluate() {
       "remaining-bytes": tx.projection?.remainingBytes ?? "",
       "balance-replay-verified": replay?.balanceReplayVerified ?? false,
     };
+    const plan = process.env["INPUT_SIGNER-PLAN"];
+    if (plan) {
+      stage = "invalid-signer-plan";
+      Object.assign(metrics, projectPlan(plan, tx));
+    }
     if (policy) {
       stage = "invalid-baseline";
       Object.assign(metrics, compare(policy, files, tx, issues));
@@ -143,6 +175,19 @@ function report({ issues, metrics, free, hasRecord, maxGrowth }) {
       "| Balance replay | " + replay + " |",
       "",
     );
+    if (m["plan-fee-payer-scheme"]) rows.push(
+      "### Signer migration plan",
+      "",
+      "| Estimate | Result |",
+      "| --- | --- |",
+      "| Planned fee payer | " + m["plan-fee-payer-scheme"] + " |",
+      "| Planned signers | " + m["plan-ml-dsa-44"] + " ML-DSA-44, " + m["plan-ed25519"] + " Ed25519 |",
+      "| Planned v2 bytes | " + displayBytes(m["plan-projected-bytes"]) + " |",
+      "| Planned remaining bytes | " + displayBytes(m["plan-remaining-bytes"]) + " |",
+      "",
+      "The plan estimates size only. Signer requirements still check actual signatures.",
+      "",
+    );
     if (maxGrowth !== undefined) rows.push(
       "### Projected size comparison",
       "",
@@ -159,7 +204,8 @@ function report({ issues, metrics, free, hasRecord, maxGrowth }) {
       "Baseline signatures verified. " + (m["baseline-pinned"] ? "File checksum matched." : "No file checksum supplied."),
       "",
     );
-    rows.push("The projection assumes ML-DSA-44 for all signers and an 8192-byte limit. This offline check cannot establish finality.");
+    const scope = m["plan-fee-payer-scheme"] ? "The release policy for size and growth" : "The projection";
+    rows.push(scope + " assumes ML-DSA-44 for all signers and an 8192-byte limit. This offline check cannot establish finality.");
   }
   for (const issue of issues) {
     rows.push("", "- " + descriptions[issue]);

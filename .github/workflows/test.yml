@@ -41,6 +41,28 @@ jobs:
           steps.review.outputs.projected-growth-bytes != '0' ||
           steps.review.outputs.growth-remaining-bytes != '0'
         run: exit 1
+      - name: Estimate the signed mixed transfer before full migration
+        id: mixed
+        uses: ./
+        with:
+          transaction: fixtures/mixed-transfer.bin
+          signer-plan: 'ML-DSA-44,Ed25519'
+          require-ml-payer: 'true'
+          min-free: '528'
+      - name: Keep the planned layout separate from the release check
+        if: >-
+          steps.mixed.outputs.passed != 'true' ||
+          steps.mixed.outputs.signatures-verified != 'true' ||
+          steps.mixed.outputs.wire-bytes != '3995' ||
+          steps.mixed.outputs.plan-fee-payer-scheme != 'ML-DSA-44' ||
+          steps.mixed.outputs.plan-ml-dsa-44 != '1' ||
+          steps.mixed.outputs.plan-ed25519 != '1' ||
+          steps.mixed.outputs.plan-projected-bytes != '3995' ||
+          steps.mixed.outputs.plan-remaining-bytes != '4197' ||
+          steps.mixed.outputs.plan-fits != 'true' ||
+          steps.mixed.outputs.projected-bytes != '7664' ||
+          steps.mixed.outputs.remaining-bytes != '528'
+        run: exit 1
 
   authorities:
     runs-on: ubuntu-latest

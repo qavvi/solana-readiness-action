@@ -9,6 +9,7 @@ import { test } from "node:test";
 const snapshot = JSON.parse(readFileSync("fixtures/readiness-transfer.json"));
 const signed = Buffer.from(snapshot.transaction[0], "base64");
 const legacy = readFileSync("fixtures/legacy-transfer.bin");
+const mixed = readFileSync("fixtures/mixed-transfer.bin");
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
@@ -118,14 +119,17 @@ test("reject missing, oversized and malformed inputs without leaking content", t
   check(t, { transaction: "large.bin" }, "invalid-input", { "large.bin": Buffer.alloc(8193) });
 });
 
-// Sign empty messages with disposable keys. No RPC or funded account is needed.
-function fixture(n, version = "legacy", lookup = false) {
+// Only model layout. The optional dummy instruction uses a two-byte short_vec length.
+function fixture(n, version = "legacy", lookup = false, payload = 0) {
+  assert.ok(payload === 0 || (payload >= 128 && payload < 16384));
   const keys = Array.from({ length: n }, () => generateKeyPairSync("ed25519"));
   const message = Buffer.concat([
     ...(version === "v0" ? [Buffer.of(128)] : []),
-    Buffer.of(n, 0, 0, n),
+    Buffer.of(n, 0, payload ? 1 : 0, payload ? n + 1 : n),
     ...keys.map(k => k.publicKey.export({ type: "spki", format: "der" }).subarray(-32)),
-    Buffer.alloc(32), Buffer.of(0),
+    ...(payload ? [Buffer.alloc(32)] : []),
+    Buffer.alloc(32),
+    ...(payload ? [Buffer.of(1, n, 0, 128 | (payload & 127), payload >> 7), Buffer.alloc(payload)] : [Buffer.of(0)]),
     ...(version === "v0" ? lookup ? [Buffer.of(1), Buffer.alloc(32, 1), Buffer.of(1, 0, 0)] : [Buffer.of(0)] : []),
   ]);
   return Buffer.concat([Buffer.of(n), ...keys.map(k => sign(null, message, k.privateKey)), message]);
@@ -140,6 +144,91 @@ test("v0 and over-limit projections fail closed when a migration does not fit", 
 });
 
 const compare = { baseline: "legacy.bin", "max-growth": "0" };
+
+test("the signed mixed transfer distinguishes today's signatures, an ordered plan and full migration", t => {
+  assert.equal(digest(mixed), "d246626477b5a76ecb022f4fd61a63c4438fcc7ff09a6ec8afbfa45c15296347");
+  const files = { "mixed.bin": mixed };
+  const tx = { transaction: "mixed.bin", "require-ml-payer": "true", "min-free": "528" };
+  const current = check(t, tx, "", files);
+  assert.equal(current["wire-bytes"], "3995");
+  assert.equal(current["projected-bytes"], "7664");
+  assert.equal(current["remaining-bytes"], "528");
+  assert.equal(current["plan-fits"], undefined);
+  const plan = { ...tx, "signer-plan": "ML-DSA-44,Ed25519" };
+  const out = check(t, plan, "", files, [
+    "| Planned fee payer | ML-DSA-44 |", "| Planned v2 bytes | 3995 |", "| Planned remaining bytes | 4197 |",
+  ]);
+  assert.deepEqual(out, {
+    ...current, "plan-fee-payer-scheme": "ML-DSA-44", "plan-ml-dsa-44": "1", "plan-ed25519": "1",
+    "plan-projected-bytes": "3995", "plan-remaining-bytes": "4197", "plan-fits": "true",
+  });
+  const upgrade = { ...tx, "signer-plan": "ML-DSA-44,ML-DSA-44" };
+  const full = check(t, upgrade, "", files);
+  assert.equal(full["plan-projected-bytes"], "7664");
+  assert.equal(full["plan-remaining-bytes"], "528");
+  assert.equal(full["ml-dsa-44"], "1");
+  assert.equal(full["plan-ml-dsa-44"], "2");
+  check(t, { ...upgrade, "require-ml": "true", "require-replay": "true" }, "ed25519-present,replay-unavailable", files);
+  check(t, { ...plan, "min-free": "529" }, "insufficient-room", files);
+  const growth = check(t, { ...plan, ...compare, "max-growth": "3765" }, "growth-exceeded", files);
+  assert.equal(growth["projected-growth-bytes"], "3766");
+  assert.equal(growth["growth-remaining-bytes"], "-1");
+});
+
+test("a plan binds the payer by position and uses the v2 envelope for legacy and v0", t => {
+  const single = check(t, { transaction: "legacy.bin", "signer-plan": "Ed25519" });
+  assert.equal(single["plan-projected-bytes"], "229"); // 164 projected message bytes, not 150.
+  for (const version of ["legacy", "v0"]) {
+    const files = { "pair.bin": fixture(2, version) };
+    const tx = { transaction: "pair.bin", "signer-plan": "ML-DSA-44,Ed25519" };
+    const payer = check(t, tx, "", files);
+    const sender = check(t, { ...tx, "signer-plan": "Ed25519,ML-DSA-44" }, "", files);
+    assert.equal(payer["plan-fee-payer-scheme"], "ML-DSA-44");
+    assert.equal(sender["plan-fee-payer-scheme"], "Ed25519");
+    assert.equal(payer["plan-projected-bytes"], "3913");
+    assert.equal(sender["plan-projected-bytes"], "3913");
+    check(t, { ...tx, "require-ml-payer": "true" }, "payer-not-ml", files);
+  }
+});
+
+test("mixed and full migration projections distinguish the last fitting byte from the first excess byte", t => {
+  for (const version of ["legacy", "v0"]) {
+    for (const extra of [0, 1]) {
+      const tx = { transaction: "tx.bin", "signer-plan": "ML-DSA-44,ML-DSA-44,Ed25519" };
+      // 42 header + 4 accounts * 32 + 8 config + 4 instruction header + 477 data = 659.
+      // Two ML entries and one Ed entry add 7533. The all-ML gate still fails at both sizes.
+      const staged = check(t, tx, "over-limit", { "tx.bin": fixture(3, version, false, 477 + extra) });
+      assert.equal(staged["plan-projected-bytes"], String(8192 + extra));
+      assert.equal(staged["plan-remaining-bytes"], extra ? "-1" : "0");
+      assert.equal(staged["plan-fits"], String(!extra));
+      assert.equal(staged["projected-bytes"], String(11861 + extra));
+      const full = check(t, { ...tx, "signer-plan": "ML-DSA-44,ML-DSA-44" },
+        extra ? "over-limit" : "", { "tx.bin": fixture(2, version, false, 574 + extra) });
+      assert.equal(full["plan-projected-bytes"], String(8192 + extra));
+      assert.equal(full["projected-bytes"], String(8192 + extra));
+      assert.equal(full["plan-fits"], String(!extra));
+    }
+  }
+});
+
+test("a plan never substitutes for a verified layout or exposes invalid input", t => {
+  const files = { "mixed.bin": mixed };
+  for (const plan of ["ML-DSA-44", "ML-DSA-44,Ed25519,Ed25519", "Ed25519,ML-DSA-44", "Ed25519,Ed25519",
+    "ML-DSA-44, Ed25519", "ML-DSA-44,ed25519", "ML-DSA-44,Ed25519\n", "ML-DSA-44,,Ed25519",
+    "private-canary\n::warning::", Array(13).fill("Ed25519").join(","), "x".repeat(4096)]) {
+    const out = check(t, { transaction: "mixed.bin", "signer-plan": plan }, "invalid-signer-plan", files);
+    assert.deepEqual(Object.keys(out), ["passed", "issues"]);
+  }
+  const modified = Buffer.from(mixed);
+  modified[modified.length - 1] ^= 1;
+  const bad = check(t, { transaction: "mixed.bin", "signer-plan": "ML-DSA-44,ML-DSA-44" },
+    "invalid-transaction", { "mixed.bin": modified });
+  assert.deepEqual(Object.keys(bad), ["passed", "issues"]);
+  const unavailable = check(t, { transaction: "alt.bin", "signer-plan": "ML-DSA-44" },
+    "projection-unavailable", { "alt.bin": fixture(1, "v0", true) }, ["| Planned v2 bytes | Unavailable |"]);
+  for (const field of ["plan-projected-bytes", "plan-remaining-bytes", "plan-fits"]) assert.equal(unavailable[field], "");
+  assert.deepEqual(check(t, { "signer-plan": "" }), check(t));
+});
 
 test("the pinned legacy and ML-DSA-44 transfers have the same projected size", t => {
   const candidate = {

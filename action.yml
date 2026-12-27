@@ -12,6 +12,9 @@ inputs:
   record:
     description: Optional path to a getTransaction JSON result for matching a separate signed binary.
     required: false
+  signer-plan:
+    description: Optional v2 estimate in signed order, payer first. Use ML-DSA-44 or Ed25519 separated by commas without spaces. Full migration checks still apply.
+    required: false
   baseline:
     description: Separate signed binary or getTransaction JSON result for comparison. Requires max-growth.
     required: false
@@ -57,6 +60,18 @@ outputs:
     description: Projected free bytes, negative over the limit or empty if unavailable.
   balance-replay-verified:
     description: Whether the SDK recomputed balance changes from a supported snapshot.
+  plan-fee-payer-scheme:
+    description: Proposed scheme for the first signer in the candidate plan.
+  plan-ml-dsa-44:
+    description: Planned count of ML-DSA-44 signers.
+  plan-ed25519:
+    description: Planned count of Ed25519 signers.
+  plan-projected-bytes:
+    description: Estimated v2 size for the candidate plan, empty if unavailable.
+  plan-remaining-bytes:
+    description: Estimated space left for the candidate plan, negative over the limit or empty if unavailable.
+  plan-fits:
+    description: Whether the candidate plan fits within 8192 bytes, empty if unavailable. Check passed for the full policy.
   baseline-pinned:
     description: Whether the baseline matched a supplied file checksum.
   baseline-format:

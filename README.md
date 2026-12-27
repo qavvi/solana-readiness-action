@@ -8,6 +8,8 @@ A [recorded Ed25519 transfer](fixtures/legacy-transfer.bin) uses 215 bytes today
 
 To catch changes before they use up the remaining space, [compare two signed transactions](#limit-growth-against-a-reviewed-transaction) and set a maximum increase in projected bytes.
 
+If a fee payer and a sender migrate at different times, [estimate a mixed signer layout](#plan-a-migration-in-stages) alongside the full migration check.
+
 To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
 
 A program can change its upgrade authority and restore it before the next release. [Check the recorded history](authorities/history) to catch changes in earlier observations and fail a build when the saved slots are too far apart.
@@ -68,6 +70,30 @@ The action independently verifies both sets of signatures and checks each suppli
 
 For a release gate, pin the reviewed baseline with `baseline-sha256`. Obtain the value with `shasum -a 256 fixtures/legacy-transfer.bin` on a trusted checkout. Keep the expected value and policy in a protected workflow or another independently reviewed source. Recomputing the expected value from a pull request would allow the change to replace its own baseline. Without a pin, any valid signed fixture in that path can serve as the baseline.
 
+## Plan a migration in stages
+
+The [synthetic transfer](fixtures/mixed-transfer.bin) has an ML-DSA-44 fee payer and an Ed25519 sender. Their signed v2 transaction uses 3,995 bytes. Moving the sender to ML-DSA-44 would consume another 3,669 bytes, leaving 528. To reproduce both numbers, run this step in a checkout of this repository. In another repository, pin a reviewed action commit that includes `signer-plan` and copy the fixture. The original `v1.0.0` tag predates this input.
+
+```yaml
+- name: Estimate the signed mixed transfer before full migration
+  id: mixed
+  uses: ./
+  with:
+    transaction: fixtures/mixed-transfer.bin
+    signer-plan: 'ML-DSA-44,Ed25519'
+    require-ml-payer: 'true'
+    min-free: '528'
+```
+
+| Layout | Message bytes | Signer bytes | Total bytes | Free bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Mixed plan, same as the signed fixture | 196 | 3,799 | 3,995 | 4,197 |
+| Both signers on ML-DSA-44 | 196 | 7,468 | 7,664 | 528 |
+
+List one scheme per required signature in signed order, starting with the fee payer. Use exactly `Ed25519` or `ML-DSA-44`, separated by commas without spaces. An Ed25519 signer can stay or upgrade. An ML-DSA-44 signer must stay in that slot. Wrong counts, unknown schemes and downgrades return `invalid-signer-plan`. For legacy and v0, the action first estimates the v2 message length. Unresolved lookup tables leave size estimates unavailable.
+
+Use `plan-fits` to check the proposed layout against 8,192 bytes. Use `passed` for the release decision. The plan cannot satisfy a signature requirement, change the baseline or weaken the all-ML size and growth checks. For example, changing `min-free` above to `529` fails with `insufficient-room` even though the mixed plan fits. The estimate creates no transaction and says nothing about whether a program accepts the migrated accounts.
+
 ## Tighten the policy as you migrate
 
 By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 layout fits. To require a migrated fee payer first, set `require-ml-payer` to `'true'`. To require every signature to use ML-DSA-44 and check a recorded transfer's balances, use the stricter step below with a copy of [this public Edgenet snapshot](fixtures/readiness-transfer.json).
@@ -84,6 +110,7 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | --- | --- | --- |
 | `transaction` | Required | Signed transaction bytes up to 8,192 bytes, or a `.json` file containing the [getTransaction](https://solana.com/docs/rpc/http/gettransaction) result object with base64 encoding. Omit the outer JSON-RPC envelope. |
 | `record` | Empty | Optional JSON result to match against independently supplied signed binary bytes. |
+| `signer-plan` | Empty | Optional list of candidate signer schemes in signed order, payer first. Adds a separate v2 estimate. |
 | `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
 | `baseline-sha256` | Empty | Optional 64-character lowercase SHA-256 hex digest of the entire baseline file, including any JSON whitespace. Requires `baseline` and `max-growth`. |
 | `max-growth` | Empty | Largest allowed increase in projected bytes, from 0 to 8192 inclusive. Requires `baseline`. |
@@ -105,6 +132,8 @@ The job summary shows the measured and projected sizes side by side. The action 
 | `fee-payer-scheme`, `ml-dsa-44`, `ed25519` | Current payer scheme and signer counts by scheme. |
 | `wire-bytes`, `projected-bytes`, `remaining-bytes` | Actual size, estimate and remaining space. Negative space means over budget. Unavailable projections leave the last two fields empty. |
 | `balance-replay-verified` | Whether supported balance changes were recomputed from a supplied record. |
+| `plan-fee-payer-scheme`, `plan-ml-dsa-44`, `plan-ed25519` | Planned payer scheme and signer counts. Only emitted with a valid plan. |
+| `plan-projected-bytes`, `plan-remaining-bytes`, `plan-fits` | Estimated v2 size, bytes left (negative if over budget) and whether the plan fits the size limit. Only emitted with a valid plan. All three are empty if projection is unavailable. |
 
 Comparisons add the following outputs. With either projection unavailable, both growth fields are empty.
 
@@ -124,7 +153,8 @@ A missing comparison input or malformed checksum uses `invalid-policy`. An unsaf
 
 - [Qavvi Capsules 0.30.1](https://www.npmjs.com/package/@qavvi/capsules/v/0.30.1) models 3,734 bytes per ML-DSA-44 signer with the SDK's v2 layout. Unresolved v0 address lookup tables and layouts beyond supported account or instruction limits fail the projection. A passing size estimate cannot establish program compatibility or network activation.
 - Supplied records are checked for consistency with the signed transaction. Balance replay supports the SDK's Edgenet System transfer and fixed bilateral swap profiles. An offline record cannot authenticate the cluster, establish inclusion or prove finality. See the [SDK methodology](https://github.com/qavvi/qavvi-agent-kit/blob/main/docs/readiness.md).
-- The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies both fixtures. The legacy binary is the first Ed25519 attempt in `edgenet-001.json`. The JSON fixture preserves the recorded ML-DSA-44 transfer.
+- The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies the two recorded fixtures. The legacy binary is the first Ed25519 attempt in `edgenet-001.json`. The JSON fixture preserves the recorded ML-DSA-44 transfer.
+- The mixed binary is the original transaction from the [Solana Kit interoperability fixture](https://github.com/qavvi/qavvi-agent-kit/blob/ee1ae506a41c9ffff3e4cf4e166ed47338435775/tests/interop/solana-kit/fixtures/mixed.json). Its signatures verify offline. This synthetic example has no execution or settlement evidence.
 
 ## Rebuild and test
 
