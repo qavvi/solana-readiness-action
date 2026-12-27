@@ -67,13 +67,20 @@ function projectPlan(input, tx) {
   };
 }
 
+function checkSnapshot(wire, snapshot) {
+  const replay = verifyReadinessExecution(wire, snapshot);
+  // The SDK binds transactionId. Some archives also carry a signature label.
+  if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay.transactionId) throw Error();
+  return replay;
+}
+
 function compare({ baseline, maxGrowth, sha256 }, files, tx, issues) {
   const prior = readInputs(process.env.GITHUB_WORKSPACE, baseline, undefined, sha256);
   if (files.includes(prior.files[0])) throw Error();
   // Only the candidate must satisfy today's limits and migration requirements.
   const before = inspectReadiness(prior.wire);
   if (prior.snapshot !== undefined) {
-    const replay = verifyReadinessExecution(prior.wire, prior.snapshot);
+    const replay = checkSnapshot(prior.wire, prior.snapshot);
     if (replay.execution === "failed") issues.push("baseline-execution-failed");
   }
   if (!before.projection) issues.push("baseline-projection-unavailable");
@@ -120,7 +127,7 @@ function evaluate() {
       issues.push("payer-not-ml");
     }
     stage = "invalid-record";
-    const replay = snapshot === undefined ? null : verifyReadinessExecution(wire, snapshot);
+    const replay = snapshot === undefined ? null : checkSnapshot(wire, snapshot);
     if (replay?.execution === "failed") issues.push("execution-failed");
     else if (requireReplay && !replay?.balanceReplayVerified) issues.push("replay-unavailable");
 

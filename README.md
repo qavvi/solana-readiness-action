@@ -121,6 +121,16 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 
 Use workspace-relative paths up to 4,096 characters with forward slashes. Symlinks, hard links, parent path segments and JSON files over 512 KiB are rejected. The baseline must be a different file from the transaction and any separate record. Flags accept `true` or `false`. Write byte limits as decimal integers without signs, whitespace or leading zeros.
 
+### Snapshot checks in this revision
+
+These checks apply to JSON transactions, separate records and baselines, even when the baseline checksum matches. The examples pinned to `v1.0.0` predate this change. Pin the reviewed commit to use the stricter reader.
+
+- Save only the `getTransaction` result. Omit top-level `jsonrpc`, `result` and `error`. Keep nesting within 32 levels of objects and arrays. Each object needs unique keys after JSON escapes are decoded.
+- The reader reserves `version`, `slot`, `fee`, `computeUnitsConsumed`, `accountIndex`, `decimals`, `preBalances` and `postBalances` at every depth. Numeric values for these fields and balance entries must be unsigned integers up to 9,007,199,254,740,991. The reader rejects fractions, exponents and negative zero in these values before rounding can change their meaning. SPL display amounts can be fractional. Keep raw token amounts as decimal strings.
+- If present, `signature` and `transactionId` must each match the transaction ID the SDK derives from the signed bytes.
+
+Malformed candidate JSON returns `invalid-input`. Conflicting candidate identifiers return `invalid-record`. Either failure in a baseline returns `invalid-baseline`. These checks establish consistency with the supplied data only. They cannot prove inclusion or finality.
+
 ## Read the results
 
 The job summary shows the measured and projected sizes side by side. The action exits with a failure on any issue and writes these step outputs.

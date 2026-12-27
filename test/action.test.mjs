@@ -69,6 +69,81 @@ test("raw bytes can use a matching snapshot and require balance replay", t => {
   check(t, { record: "record.json" }, "invalid-input");
 });
 
+function rejectSnapshot(t, text, issue = "invalid-input") {
+  const strict = { "require-ml": "true", "require-replay": "true" };
+  const files = { "private-canary.json": text };
+  for (const [inputs, expected] of [
+    [{ transaction: "private-canary.json" }, issue],
+    [{ transaction: "signed.bin", record: "private-canary.json" }, issue],
+    [{ baseline: "private-canary.json", "baseline-sha256": digest(text), "max-growth": "0" }, "invalid-baseline"],
+  ]) {
+    const out = check(t, { ...strict, ...inputs }, expected, files);
+    assert.deepEqual(Object.keys(out), ["passed", "issues"]);
+  }
+}
+
+test("snapshot inputs reject duplicate decoded names and mixed RPC envelopes even when pinned", t => {
+  const text = JSON.stringify(snapshot);
+  rejectSnapshot(t, text.replace('"err":null', '"err":"private-canary","err":null'));
+  rejectSnapshot(t, text.replace('"fee":', '"f\\u0065e":0,"fee":'));
+  rejectSnapshot(t, text.replace('"Ok":null', '"Ok":1,"Ok":null'));
+  for (const key of ["jsonrpc", "result", "error"]) {
+    rejectSnapshot(t, JSON.stringify({ ...snapshot, [key]: null }));
+  }
+});
+
+test("snapshot numbers must be exact before JSON rounding", t => {
+  const text = JSON.stringify(snapshot);
+  for (const [from, to] of [
+    ['"slot":851974', '"slot":851974.00000000001'],
+    ['"version":2', '"version":2.0000000000000001'],
+    ['"computeUnitsConsumed":150', '"computeUnitsConsumed":15e1'],
+    ['"fee":5000', '"fee":5000.00000000000001'],
+    ['"preBalances":[3010000,0', '"preBalances":[3010000,1e-500'],
+    ['"postBalances":[2005000', '"postBalances":[2005000.00000000001'],
+  ]) {
+    const modified = text.replace(from, to);
+    assert.deepEqual(JSON.parse(modified), snapshot);
+    rejectSnapshot(t, modified);
+  }
+  for (const number of ["-0", "9007199254740992", "1e400"]) {
+    check(t, {}, "invalid-input", { "record.json": text.replace('"fee":5000', '"fee":' + number) });
+  }
+});
+
+test("snapshot identifiers must agree with the signed bytes", t => {
+  const transactionId = "156bbff38a6f13cb9ca1de20ba3fafb71f2180836cd18a35db67d9a85e0879ea";
+  const record = { ...snapshot, transactionId, signature: transactionId };
+  check(t, { "require-replay": "true" }, "", { "record.json": JSON.stringify(record) });
+  for (const key of ["transactionId", "signature"]) {
+    rejectSnapshot(t, JSON.stringify({ ...record, [key]: "private-canary" }), "invalid-record");
+  }
+  rejectSnapshot(t, JSON.stringify({ ...snapshot, signature: null }), "invalid-record");
+});
+
+test("snapshot depth counts containers and ignores escaped punctuation in strings", t => {
+  let value = 'private-canary \\" : [{}] ' + "[".repeat(40);
+  for (let depth = 1; depth < 32; depth++) value = [value];
+  check(t, {}, "", { "record.json": JSON.stringify({ ...snapshot, value }) });
+  check(t, {}, "invalid-input", { "record.json": JSON.stringify({ ...snapshot, value: [value] }) });
+});
+
+test("snapshot swap replay allows fractional UI values and checks exact SPL indexes and decimals", t => {
+  const { record } = JSON.parse(readFileSync("node_modules/@qavvi/capsules/examples/solana/edgenet-ml-dsa-swap.json"));
+  for (const { uiTokenAmount: ui } of [...record.meta.preTokenBalances, ...record.meta.postTokenBalances]) {
+    ui.amount = String(BigInt(ui.amount) + 123n);
+    ui.uiAmount = Number(ui.amount) / 10 ** ui.decimals;
+    ui.uiAmountString = String(ui.uiAmount);
+  }
+  const text = JSON.stringify(record);
+  check(t, { "require-replay": "true" }, "", { "record.json": text });
+  for (const field of ['"accountIndex":2', '"decimals":6']) {
+    const modified = text.replace(field, field + ".00000000000000001");
+    assert.notEqual(modified, text);
+    check(t, {}, "invalid-input", { "record.json": modified });
+  }
+});
+
 test("legacy signatures pass the default size policy only", t => {
   const tx = { transaction: "legacy.bin" };
   const out = check(t, tx);

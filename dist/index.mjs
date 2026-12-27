@@ -5265,8 +5265,41 @@ function readFile(root, name, limit, sha2562) {
   }
 }
 var jsonLimit = 512 * 1024;
+var integerFields = /* @__PURE__ */ new Set(["slot", "version", "fee", "computeUnitsConsumed", "accountIndex", "decimals"]);
+function countMembers(text) {
+  let members = 0;
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === ":") members++;
+    else if (c === "{" || c === "[") {
+      if (++depth > 32) throw Error();
+    } else if (c === "}" || c === "]") depth--;
+  }
+  return members;
+}
 function parseRecord(raw) {
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  let members = countMembers(text);
+  const inexactArrays = /* @__PURE__ */ new WeakSet();
+  const record = JSON.parse(text, function(key2, value, context) {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      members -= Object.keys(value).length;
+    }
+    if (typeof value === "number" && (!Number.isSafeInteger(value) || value < 0 || context.source !== String(value))) {
+      if (!Number.isFinite(value) || integerFields.has(key2)) throw Error();
+      if (Array.isArray(this)) inexactArrays.add(this);
+    }
+    if ((key2 === "preBalances" || key2 === "postBalances") && inexactArrays.has(value)) throw Error();
+    return value;
+  });
+  if (members !== 0 || !record || typeof record !== "object" || Array.isArray(record) || ["jsonrpc", "result", "error"].some((key2) => Object.hasOwn(record, key2))) throw Error();
+  return record;
 }
 function readInputs(workspace, transaction, record, sha2562) {
   if (!isAbsolute(workspace)) throw Error();
@@ -5378,12 +5411,17 @@ function projectPlan(input, tx) {
     "plan-fits": budget?.fitsSizeLimit ?? ""
   };
 }
+function checkSnapshot(wire, snapshot) {
+  const replay2 = verifyReadinessExecution(wire, snapshot);
+  if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay2.transactionId) throw Error();
+  return replay2;
+}
 function compare({ baseline, maxGrowth, sha256: sha2562 }, files, tx, issues) {
   const prior = readInputs(process.env.GITHUB_WORKSPACE, baseline, void 0, sha2562);
   if (files.includes(prior.files[0])) throw Error();
   const before = inspectReadiness(prior.wire);
   if (prior.snapshot !== void 0) {
-    const replay2 = verifyReadinessExecution(prior.wire, prior.snapshot);
+    const replay2 = checkSnapshot(prior.wire, prior.snapshot);
     if (replay2.execution === "failed") issues.push("baseline-execution-failed");
   }
   if (!before.projection) issues.push("baseline-projection-unavailable");
@@ -5428,7 +5466,7 @@ function evaluate() {
       issues.push("payer-not-ml");
     }
     stage = "invalid-record";
-    const replay2 = snapshot === void 0 ? null : verifyReadinessExecution(wire, snapshot);
+    const replay2 = snapshot === void 0 ? null : checkSnapshot(wire, snapshot);
     if (replay2?.execution === "failed") issues.push("execution-failed");
     else if (requireReplay && !replay2?.balanceReplayVerified) issues.push("replay-unavailable");
     const metrics = {
