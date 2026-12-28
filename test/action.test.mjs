@@ -499,3 +499,85 @@ test("JSON baselines verify the full record and pin its exact bytes, including w
   record.meta.postBalances[0] -= record.meta.fee;
   check(t, policy, "baseline-execution-failed", { [policy.baseline]: JSON.stringify(record) });
 });
+
+const paired = readFileSync("fixtures/edgenet-two-signers.bin");
+const pairPin = "f179d4e8668895511a6b2b59bfbac91d269b0178f39bbb79995654a6be017dbf";
+const staged = {
+  transaction: "mixed.bin", baseline: "pair.bin", "baseline-sha256": pairPin,
+  "max-growth": "0", "require-ml-payer": "true", "signer-plan": "ML-DSA-44,ML-DSA-44",
+};
+const retention = { "preserve-ml-positions": "true" };
+const positions = { "pair.bin": paired, "mixed.bin": mixed };
+
+test("a smaller candidate with an ML payer can still lose ML at a signed position", t => {
+  assert.equal(digest(paired), pairPin);
+  const sizeOnly = check(t, staged, "", positions);
+  assert.equal(sizeOnly["projected-growth-bytes"], "-195");
+  assert.equal(sizeOnly["plan-ml-dsa-44"], "2");
+  assert.equal(sizeOnly["ml-dsa-44"], "1");
+  assert.deepEqual(check(t, { ...staged, "preserve-ml-positions": "false" }, "", positions), sizeOnly);
+  assert.equal(Object.hasOwn(sizeOnly, "baseline-ml-positions"), false);
+  assert.equal(Object.hasOwn(sizeOnly, "lost-ml-positions"), false);
+  const out = check(t, { ...staged, ...retention }, "ml-position-regression", positions, [
+    "| ML-DSA-44 required | Fee payer only |",
+    "### Preserve signed ML-DSA-44 positions", "| 2 | 1 |",
+  ]);
+  assert.equal(out["baseline-ml-positions"], "2");
+  assert.equal(out["lost-ml-positions"], "1");
+  assert.equal(out["projected-growth-bytes"], "-195");
+  assert.equal(out["baseline-pinned"], "true");
+  check(t, { ...staged, ...retention, "require-ml": "true" },
+    "ed25519-present,ml-position-regression", positions);
+});
+
+test("retention counts missing positions, even when every remaining signer uses ML", t => {
+  const input = { ...staged, ...retention, transaction: "signed.bin", "signer-plan": "", "require-ml": "true" };
+  const out = check(t, input, "ml-position-regression", positions);
+  assert.equal(out["ed25519"], "0");
+  assert.equal(out["lost-ml-positions"], "1");
+  const none = check(t, { ...input, transaction: "legacy.bin", "require-ml": "false",
+    "require-ml-payer": "false" }, "ml-position-regression", positions);
+  assert.equal(none["lost-ml-positions"], "2");
+});
+
+test("a pinned mixed layout can add ML while the growth gate remains independent", t => {
+  const policy = {
+    ...retention, transaction: "pair.bin", baseline: "mixed.bin",
+    "baseline-sha256": digest(mixed), "max-growth": "195",
+  };
+  const out = check(t, policy, "", positions, [
+    "### Preserve signed ML-DSA-44 positions", "| 1 | 0 |",
+  ]);
+  assert.equal(out["baseline-ml-positions"], "1");
+  assert.equal(out["lost-ml-positions"], "0");
+  assert.equal(out["projected-growth-bytes"], "195");
+  const over = check(t, { ...policy, "max-growth": "194" }, "growth-exceeded", positions);
+  assert.equal(over["lost-ml-positions"], "0");
+  const empty = check(t, { ...compare, ...retention, "baseline-sha256": digest(legacy) });
+  assert.equal(empty["baseline-ml-positions"], "0");
+  assert.equal(empty["lost-ml-positions"], "0");
+});
+
+test("retention requires a pinned baseline and verifies both the JSON and binary layouts", t => {
+  for (const policy of [
+    retention, { ...retention, ...compare }, { ...staged, "preserve-ml-positions": "private-canary" },
+    { ...retention, ...compare, "baseline-sha256": "" },
+  ]) {
+    const out = check(t, { ...policy, transaction: "missing.bin" }, "invalid-policy");
+    assert.deepEqual(Object.keys(out), ["passed", "issues"]);
+  }
+  const modified = Buffer.from(paired);
+  modified[200] ^= 1;
+  for (const file of [modified, paired]) {
+    const out = check(t, { ...staged, ...retention, "baseline-sha256": digest(modified) },
+      "invalid-baseline", { ...positions, "pair.bin": file });
+    assert.deepEqual(Object.keys(out), ["passed", "issues"]);
+  }
+  const record = JSON.stringify(snapshot);
+  const out = check(t, { ...retention, transaction: "legacy.bin", baseline: "record.json",
+    "baseline-sha256": digest(record), "max-growth": "0" }, "ml-position-regression");
+  assert.equal(out["lost-ml-positions"], "1");
+  const candidate = check(t, { ...retention, ...staged, "signer-plan": "" },
+    "invalid-transaction", { ...positions, "mixed.bin": modified });
+  assert.deepEqual(Object.keys(candidate), ["passed", "issues"]);
+});

@@ -5365,7 +5365,7 @@ function planSignerBudget({ messageBytes, mlDsa44, ed25519: ed255192 = 0 }) {
 
 // src/index.mjs
 var descriptions = {
-  "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. An optional baseline-sha256 needs 64 lowercase hex digits.",
+  "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. Use 64 lowercase hex digits for baseline-sha256. Preserving ML positions requires a pinned baseline.",
   "invalid-input": "Check the workspace path, size and file format. Use a separate record only with signed binary input.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
   "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
@@ -5373,6 +5373,7 @@ var descriptions = {
   "invalid-baseline": "Check the separate baseline file, its checksum, signed bytes and any included snapshot.",
   "baseline-execution-failed": "The baseline snapshot reports failed execution.",
   "baseline-projection-unavailable": "The baseline needs resolved lookup tables and a supported v2 layout.",
+  "ml-position-regression": "A required ML-DSA-44 signer position is missing or uses another scheme. Check signed order, starting with the payer.",
   "growth-exceeded": "The projected transaction grew by more bytes than max-growth allows.",
   "execution-failed": "The supplied snapshot reports failed execution.",
   "replay-unavailable": "Provide a matching snapshot for a supported transfer with verifiable balance changes.",
@@ -5395,9 +5396,11 @@ function comparisonPolicy() {
   const baseline = process.env.INPUT_BASELINE;
   const growth = process.env["INPUT_MAX-GROWTH"];
   const sha2562 = process.env["INPUT_BASELINE-SHA256"];
+  const preserve = flag("PRESERVE-ML-POSITIONS");
+  if (preserve && !sha2562) throw Error();
   if (!baseline && !growth && !sha2562) return null;
   if (!baseline || sha2562 && !/^[a-f0-9]{64}$/.test(sha2562)) throw Error();
-  return { baseline, maxGrowth: byteLimit(growth), sha256: sha2562 };
+  return { baseline, maxGrowth: byteLimit(growth), sha256: sha2562, preserve };
 }
 function projectPlan(input, tx) {
   if (input.length >= tx.signers.length * "ML-DSA-44,".length) throw Error();
@@ -5428,7 +5431,7 @@ function checkSnapshot(wire, snapshot) {
   if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay2.transactionId) throw Error();
   return replay2;
 }
-function compare({ baseline, maxGrowth, sha256: sha2562 }, files, tx, issues) {
+function compare({ baseline, maxGrowth, sha256: sha2562, preserve }, files, tx, issues) {
   const prior = readInputs(process.env.GITHUB_WORKSPACE, baseline, void 0, sha2562);
   if (files.includes(prior.files[0])) throw Error();
   const before = inspectReadiness(prior.wire);
@@ -5447,6 +5450,18 @@ function compare({ baseline, maxGrowth, sha256: sha2562 }, files, tx, issues) {
     "projected-growth-bytes": "",
     "growth-remaining-bytes": ""
   };
+  if (preserve) {
+    let required = 0;
+    let lost = 0;
+    for (const [index, signer] of before.signers.entries()) {
+      if (signer.scheme !== "ML-DSA-44") continue;
+      required++;
+      if (tx.signers[index]?.scheme !== "ML-DSA-44") lost++;
+    }
+    metrics["baseline-ml-positions"] = required;
+    metrics["lost-ml-positions"] = lost;
+    if (lost) issues.push("ml-position-regression");
+  }
   if (before.projection && tx.projection) {
     const growth = tx.projection.wireBytes - before.projection.wireBytes;
     metrics["projected-growth-bytes"] = growth;
@@ -5567,6 +5582,16 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       "| " + displayBytes(m["projected-growth-bytes"]) + " | " + maxGrowth + " | " + displayBytes(m["growth-remaining-bytes"]) + " |",
       "",
       "Baseline signatures verified. " + (m["baseline-pinned"] ? "File checksum matched." : "No file checksum supplied."),
+      ""
+    );
+    if (Object.hasOwn(m, "baseline-ml-positions")) rows.push(
+      "### Preserve signed ML-DSA-44 positions",
+      "",
+      "| Required by baseline | Lost in candidate |",
+      "| ---: | ---: |",
+      "| " + m["baseline-ml-positions"] + " | " + m["lost-ml-positions"] + " |",
+      "",
+      "This compares schemes in signed order, starting with the payer. Signer identity and roles are outside this check.",
       ""
     );
     const scope = m["plan-fee-payer-scheme"] ? "The release policy for size and growth" : "The projection";

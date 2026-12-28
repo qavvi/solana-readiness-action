@@ -66,9 +66,38 @@ This example runs in a checkout of this repository, as in [the CI workflow](.git
 
 Both projections are the same size, so the zero-growth check passes. If an instruction adds 24 projected bytes under a 16-byte allowance, the action fails with `growth-exceeded` and reports `-8` bytes left in that allowance. The candidate must also fit the absolute limit and preserve `min-free`. The baseline may start over the limit so you can measure a repair.
 
-The action independently verifies both sets of signatures and checks each supplied JSON snapshot for consistency. A failed execution or unavailable projection on either side fails the check. Signer requirements and required balance replay apply only to the candidate. Choose fixtures for the same operation. This check compares sizes and cannot establish that the instructions do equivalent work.
+The action independently verifies both sets of signatures and checks each supplied JSON snapshot for consistency. A failed execution or unavailable projection on either side fails the check. The payer, all-signer and replay requirements apply to the candidate. You can also [retain ML-DSA-44 signer positions from a pinned baseline](#keep-migrated-signer-positions-on-ml-dsa-44). Choose fixtures for the same operation. This check compares sizes and cannot establish that the instructions do equivalent work.
 
 For a release gate, pin the reviewed baseline with `baseline-sha256`. Obtain the value with `shasum -a 256 fixtures/legacy-transfer.bin` on a trusted checkout. Keep the expected value and policy in a protected workflow or another independently reviewed source. Recomputing the expected value from a pull request would allow the change to replace its own baseline. Without a pin, any valid signed fixture in that path can serve as the baseline.
+
+## Keep migrated signer positions on ML-DSA-44
+
+A smaller transaction can still reverse part of a migration. A size comparison alone will accept a drop from 7,859 to 7,664 projected bytes. Even a requirement for an ML-DSA-44 payer would miss a change to the second signer.
+
+Set `preserve-ml-positions: 'true'` with a reviewed baseline, its SHA-256 and a growth limit. The action reads the verified signatures in order, starting with the fee payer. Every ML-DSA-44 position in the baseline must still use ML-DSA-44. A missing position counts as a loss, even if every remaining signer uses ML-DSA-44. A projected signer plan cannot satisfy this check.
+
+The following step runs from a checkout of this revision. The released `v1.0.0` does not include this option. For another repository, pin the action to a reviewed commit that supports the input and supply your own fixtures.
+
+```yaml
+- name: Preserve signed positions while adding a second ML-DSA-44 signer
+  id: retain
+  uses: ./
+  with:
+    transaction: fixtures/edgenet-two-signers.bin
+    baseline: fixtures/mixed-transfer.bin
+    baseline-sha256: 'd246626477b5a76ecb022f4fd61a63c4438fcc7ff09a6ec8afbfa45c15296347'
+    max-growth: '195'
+    preserve-ml-positions: 'true'
+```
+
+The [synthetic baseline](fixtures/mixed-transfer.bin) has an ML-DSA-44 payer and an Ed25519 second signer. The [archived Edgenet transaction](fixtures/edgenet-two-signers.bin) has two ML-DSA-44 signers. Its bytes come from [Agent Kit slot 2113421](https://github.com/qavvi/qavvi-agent-kit/blob/39b5b350e180bfd5405b3f97c31b10803973b2b8/docs/typed-signers.md#check-a-public-edgenet-sample), SHA-256 `f179d4e8668895511a6b2b59bfbac91d269b0178f39bbb79995654a6be017dbf`.
+
+| Baseline | Candidate | Projected change | Required ML positions | Lost | Outcome |
+| --- | --- | ---: | ---: | ---: | --- |
+| Mixed | Two ML signatures | +195 bytes | 1 | 0 | Passes at the 195-byte limit |
+| Two ML signatures | Mixed | -195 bytes | 2 | 1 | Fails with `ml-position-regression` |
+
+These fixtures illustrate signature layouts only. Choose transactions with stable signer roles for a release gate. The check cannot tell whether the same keys, people or instructions occupy those positions. It cannot establish execution or finality. A baseline with no ML-DSA-44 signatures protects zero positions. Use `require-ml-payer` or `require-ml` to set an initial requirement.
 
 ## Plan a migration in stages
 
@@ -113,6 +142,7 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `signer-plan` | Empty | Optional list of candidate signer schemes in signed order, payer first. Adds a separate v2 estimate. |
 | `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
 | `baseline-sha256` | Empty | Optional 64-character lowercase SHA-256 hex digest of the entire baseline file, including any JSON whitespace. Requires `baseline` and `max-growth`. |
+| `preserve-ml-positions` | `false` | Keep every signed ML-DSA-44 position from the baseline. Requires `baseline`, `baseline-sha256` and `max-growth`. |
 | `max-growth` | Empty | Largest allowed increase in projected bytes, from 0 to 8192 inclusive. Requires `baseline`. |
 | `min-free` | `0` | Minimum free bytes after projection. Accepts integers from 0 to 8192 inclusive. |
 | `require-ml-payer` | `false` | Require an ML-DSA-44 fee payer. Other signers may use Ed25519. |
@@ -157,12 +187,13 @@ Comparisons add the following outputs. With either projection unavailable, both 
 | `baseline-format`, `baseline-signatures-verified` | Baseline wire format and signature verification result. |
 | `baseline-pinned` | True when the supplied checksum matched, false when omitted. |
 | `baseline-wire-bytes`, `baseline-projected-bytes`, `baseline-remaining-bytes` | Baseline signed size, projected size and projected free space. The last two are empty if unavailable. |
+| `baseline-ml-positions`, `lost-ml-positions` | Required ML-DSA-44 positions and how many the candidate lost. Only emitted when preservation is enabled and the comparison is valid. |
 | `projected-growth-bytes` | Candidate projected bytes minus baseline projected bytes. A negative number is a reduction. |
 | `growth-remaining-bytes` | `max-growth` minus projected growth. A negative result means the growth allowance was exceeded. The separate `remaining-bytes` output still measures the absolute size limit. |
 
 An invalid signature fails with `invalid-transaction`. Other input errors use `invalid-input`, `invalid-policy` or `invalid-record`. Size failures use `projection-unavailable`, `over-limit` or `insufficient-room`. Signer policies use `payer-not-ml` or `ed25519-present`. A failed transaction in the snapshot always fails with `execution-failed`. Required replay without a supported snapshot fails with `replay-unavailable`.
 
-A missing comparison input or malformed checksum uses `invalid-policy`. An unsafe baseline path, mismatched checksum, bad signature or inconsistent baseline record returns only `passed=false` and `issues=invalid-baseline`. Other comparison failures use `baseline-execution-failed`, `baseline-projection-unavailable` or `growth-exceeded` and retain the available metrics.
+A missing comparison input or malformed checksum uses `invalid-policy`. An unsafe baseline path, mismatched checksum, bad signature or inconsistent baseline record returns only `passed=false` and `issues=invalid-baseline`. Other comparison failures use `baseline-execution-failed`, `baseline-projection-unavailable`, `ml-position-regression` or `growth-exceeded` and retain the available metrics.
 
 ## Scope
 

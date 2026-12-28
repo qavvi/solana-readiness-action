@@ -21,6 +21,9 @@ inputs:
   baseline-sha256:
     description: Optional lowercase SHA-256 hex digest of the entire baseline file. Requires baseline and max-growth.
     required: false
+  preserve-ml-positions:
+    description: Require ML-DSA-44 at each signed position that uses it in the baseline, payer first. Requires baseline, baseline-sha256 and max-growth.
+    default: 'false'
   max-growth:
     description: Maximum projected byte increase over the baseline, from 0 to 8192 inclusive. Requires baseline.
     required: false
@@ -84,6 +87,10 @@ outputs:
     description: Projected all-ML-DSA-44 baseline size in bytes, empty if unavailable.
   baseline-remaining-bytes:
     description: Projected baseline free bytes, negative over the limit or empty if unavailable.
+  baseline-ml-positions:
+    description: Number of signed ML-DSA-44 positions protected when preserve-ml-positions is enabled.
+  lost-ml-positions:
+    description: Number of protected positions missing or using another scheme in the candidate. Emitted only when preservation is enabled.
   projected-growth-bytes:
     description: Candidate projected bytes minus baseline projected bytes, empty if either projection is unavailable.
   growth-remaining-bytes:

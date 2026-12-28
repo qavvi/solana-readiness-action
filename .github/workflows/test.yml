@@ -63,6 +63,24 @@ jobs:
           steps.mixed.outputs.projected-bytes != '7664' ||
           steps.mixed.outputs.remaining-bytes != '528'
         run: exit 1
+      - name: Preserve signed positions while adding a second ML-DSA-44 signer
+        id: retain
+        uses: ./
+        with:
+          transaction: fixtures/edgenet-two-signers.bin
+          baseline: fixtures/mixed-transfer.bin
+          baseline-sha256: 'd246626477b5a76ecb022f4fd61a63c4438fcc7ff09a6ec8afbfa45c15296347'
+          max-growth: '195'
+          preserve-ml-positions: 'true'
+      - name: Check protected positions and projected growth
+        if: >-
+          steps.retain.outputs.passed != 'true' ||
+          steps.retain.outputs.baseline-pinned != 'true' ||
+          steps.retain.outputs.baseline-ml-positions != '1' ||
+          steps.retain.outputs.lost-ml-positions != '0' ||
+          steps.retain.outputs.ml-dsa-44 != '2' ||
+          steps.retain.outputs.projected-growth-bytes != '195'
+        run: exit 1
 
   authorities:
     runs-on: ubuntu-latest
