@@ -5,6 +5,7 @@ import { linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { inspectReadiness } from "@qavvi/capsules/readiness";
 
 const snapshot = JSON.parse(readFileSync("fixtures/readiness-transfer.json"));
 const signed = Buffer.from(snapshot.transaction[0], "base64");
@@ -35,6 +36,8 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
   const summary = readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
   const visible = [result.stdout, result.stderr, raw, summary].join("\n");
   const privateText = [root, "private-canary", snapshot.transaction[0].slice(0, 20), "::warning::", "legacy.bin"];
+  if (inputs["expected-transaction-id"]?.length >= 40) privateText.push(inputs["expected-transaction-id"]);
+  privateText.push(idV2, idLegacy, secondId);
   if (inputs["baseline-sha256"]) privateText.push(inputs["baseline-sha256"]);
   for (const text of privateText) {
     assert.equal(visible.includes(text), false, "private input escaped");
@@ -53,6 +56,68 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
   assert.ok(!expected || result.stderr.includes("::error::"));
   return out;
 }
+
+const secondId = "5f106b7314e9fca327378d3152627dc1067c07ea6b8dea9d8da6f4146e7d20b1";
+const idV2 = "156bbff38a6f13cb9ca1de20ba3fafb71f2180836cd18a35db67d9a85e0879ea";
+const idLegacy = "633Wy8XTKnWMG9bARwFS2WyZJ9QMtEynJPdBjCaRuYFmXom6axTgS36Ny172bVCaBPLKvPqumHj4hQF6KvwGyKWx";
+
+test("two archived v2 transfers both pass replay but cannot substitute for each other", t => {
+  const files = { "second.json": readFileSync("fixtures/edgenet-transfer-555506.json") };
+  const policy = { "require-transaction-id": "true", "min-free": "4294", "require-ml": "true", "require-replay": "true" };
+  const first = check(t, { ...policy, "expected-transaction-id": idV2 });
+  const other = check(t, { ...policy, transaction: "second.json", "expected-transaction-id": secondId }, "", files);
+  assert.deepEqual(other, first);
+  assert.equal(other["balance-replay-verified"], "true");
+  for (const [transaction, id] of [["second.json", idV2], ["record.json", secondId]]) {
+    const out = check(t, { ...policy, transaction, "expected-transaction-id": id }, "transaction-id-mismatch", files);
+    assert.deepEqual(Object.keys(out), ["passed", "issues"]);
+  }
+});
+
+test("a trusted ID distinguishes two valid candidates with identical projected sizes", t => {
+  const policy = { "min-free": "4294", "require-transaction-id": "true", "expected-transaction-id": idV2 };
+  const match = check(t, { ...policy, "require-replay": "true" }, "", {}, ["| Expected transaction ID | Matched |"]);
+  assert.equal(match["transaction-id-matched"], "true");
+  const classical = check(t, { ...policy, transaction: "legacy.bin", "expected-transaction-id": idLegacy });
+  assert.equal(classical["projected-bytes"], match["projected-bytes"]);
+  assert.equal(classical["transaction-id-matched"], "true");
+  for (const inputs of [{ ...policy, transaction: "legacy.bin" }, { ...policy, "expected-transaction-id": idLegacy }]) {
+    assert.deepEqual(check(t, inputs, "transaction-id-mismatch"), { passed: "false", issues: "transaction-id-mismatch" });
+  }
+});
+
+test("the expected ID applies to signed bytes before replay or baseline checks", t => {
+  const inputs = { transaction: "signed.bin", record: "record.json", "expected-transaction-id": idV2 };
+  assert.equal(check(t, inputs)["transaction-id-matched"], "true");
+  const edited = JSON.stringify({ ...snapshot, signature: idLegacy, transactionId: idLegacy });
+  check(t, inputs, "invalid-record", { "record.json": edited });
+  check(t, { ...inputs, "expected-transaction-id": idLegacy }, "transaction-id-mismatch", { "record.json": edited });
+  check(t, { ...inputs, "expected-transaction-id": idLegacy, baseline: "missing.bin", "max-growth": "0" },
+    "transaction-id-mismatch");
+  const damaged = Buffer.from(signed);
+  damaged[damaged.length - 1] ^= 1;
+  check(t, { transaction: "signed.bin", "expected-transaction-id": idV2 }, "invalid-transaction", { "signed.bin": damaged });
+});
+
+test("a required transaction ID fails closed when a workflow variable is absent or empty", t => {
+  const required = { "require-transaction-id": "true", transaction: "missing.bin" };
+  for (const inputs of [required, { ...required, "expected-transaction-id": "" }])
+    assert.deepEqual(check(t, inputs, "missing-transaction-id"), { passed: "false", issues: "missing-transaction-id" });
+  check(t, { "require-transaction-id": "yes" }, "invalid-policy");
+  assert.deepEqual(check(t, { "expected-transaction-id": "", "require-transaction-id": "false" }), check(t));
+  assert.equal(check(t)["transaction-id-matched"], undefined);
+});
+
+test("any supplied transaction ID must match exactly and stays out of reports", t => {
+  for (const value of [idV2.toUpperCase(), " " + idV2, idV2 + "\n", idV2.slice(0, 63),
+    "private-canary\n::warning::control", " ", "x".repeat(2048)]) {
+    check(t, { "require-transaction-id": "false", "expected-transaction-id": value }, "transaction-id-mismatch");
+  }
+  const v0 = fixture(1, "v0");
+  const inputs = { transaction: "v0.bin", "expected-transaction-id": inspectReadiness(v0).transactionId };
+  assert.equal(check(t, inputs, "", { "v0.bin": v0 })["transaction-id-matched"], "true");
+  check(t, inputs, "transaction-id-mismatch", { "v0.bin": fixture(1, "v0") });
+});
 
 test("the default summary distinguishes ML-DSA-44 and replay results from requirements", t => {
   check(t, {}, "", {}, [

@@ -39,6 +39,31 @@ jobs:
 
 For production workflows, pin the action to a reviewed [release commit SHA](https://github.com/qavvi/solana-readiness-action/releases). The bundled Node 24 action reads fixture data directly. It needs no project dependency installation, RPC, wallet or secrets. It never signs or broadcasts a transaction. Its report contains aggregate metrics and fixed issue codes. Keep keys, private data and still-spendable transactions out of your repository.
 
+## Match a reviewed transaction ID
+
+The archived Edgenet transfers at [slot 851974](fixtures/readiness-transfer.json) and [slot 555506](fixtures/edgenet-transfer-555506.json) both pass signature verification and balance replay. Both project to 3,898 bytes. If a release requires the first transfer, set its expected ID independently so the second transfer cannot stand in for it.
+
+Run this example in a trusted checkout of this revision. Swap the file for `fixtures/edgenet-transfer-555506.json` to reproduce `transaction-id-mismatch`.
+
+```yaml
+- name: Check the reviewed Edgenet transfer
+  id: evidence
+  uses: ./
+  with:
+    transaction: fixtures/readiness-transfer.json
+    expected-transaction-id: '156bbff38a6f13cb9ca1de20ba3fafb71f2180836cd18a35db67d9a85e0879ea'
+    require-transaction-id: 'true'
+    require-ml: 'true'
+    require-replay: 'true'
+    min-free: '4294'
+```
+
+For pull requests, keep the workflow and verifier outside the candidate's control. Pin the action to a reviewed commit that supports these inputs. The `v1.0.0` release predates them. Use a separately reviewed public ID in protected configuration, such as `expected-transaction-id: ${{ vars.READINESS_TRANSACTION_ID }}`. Never derive that value from the submitted record. Keep `require-transaction-id` set to `'true'` so a missing variable fails. Require `passed` and `transaction-id-matched` to both equal `'true'` before accepting the result.
+
+The action verifies the candidate signatures and compares the SDK-derived ID exactly before checking replay or the baseline. Legacy and v0 use the first signature in base58. Edgenet v2 uses a lowercase hex message ID. Each signature still has to verify. A v2 match alone cannot identify the exact signature bytes. This check cannot authenticate the network, snapshot metadata, block inclusion or finality.
+
+An empty expected ID disables this check unless required. A missing required ID returns `missing-transaction-id`. A nonempty ID always enables comparison, even if the flag is false. A mismatch returns `transaction-id-mismatch`. Both failures emit only `passed=false` and the issue code. The action omits both IDs from its outputs, summary and annotations. GitHub can still display workflow inputs in runner logs. Supply public IDs only.
+
 ## Limit growth against a reviewed transaction
 
 Keep a signed example of the previous release as `baseline`. Set `max-growth` to the number of extra bytes the new transaction may use after both transactions are projected to all ML-DSA-44 signers. Use `'0'` to allow only an unchanged or smaller projection. Omit both inputs to keep the single-transaction check.
@@ -138,6 +163,8 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `transaction` | Required | Signed transaction bytes up to 8,192 bytes, or a `.json` file containing the [getTransaction](https://solana.com/docs/rpc/http/gettransaction) result object with base64 encoding. Omit the outer JSON-RPC envelope. |
+| `expected-transaction-id` | Empty | Separately trusted ID of the candidate. Any nonempty value requires an exact match. |
+| `require-transaction-id` | `false` | Fail when the expected ID is missing or empty. |
 | `record` | Empty | Optional JSON result to match against independently supplied signed binary bytes. |
 | `signer-plan` | Empty | Optional list of candidate signer schemes in signed order, payer first. Adds a separate v2 estimate. |
 | `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
@@ -173,6 +200,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | Outputs | Meaning |
 | --- | --- |
 | `passed`, `issues` | Boolean result and comma-separated issue codes. These are the only outputs for invalid input, policy, transaction or record. |
+| `transaction-id-matched` | True only for a matching expected ID. Omitted when no ID was supplied or metrics are withheld. Other policies can still fail. |
 | `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
 | `fee-payer-scheme`, `ml-dsa-44`, `ed25519` | Current payer scheme and signer counts by scheme. |
 | `wire-bytes`, `projected-bytes`, `remaining-bytes` | Actual size, estimate and remaining space. Negative space means over budget. Unavailable projections leave the last two fields empty. |
@@ -200,6 +228,7 @@ A missing comparison input or malformed checksum uses `invalid-policy`. An unsaf
 - [Qavvi Capsules 0.30.1](https://www.npmjs.com/package/@qavvi/capsules/v/0.30.1) models 3,734 bytes per ML-DSA-44 signer with the SDK's v2 layout. Unresolved v0 address lookup tables and layouts beyond supported account or instruction limits fail the projection. A passing size estimate cannot establish program compatibility or network activation.
 - Supplied records are checked for consistency with the signed transaction. Balance replay supports the SDK's Edgenet System transfer and fixed bilateral swap profiles. An offline record cannot authenticate the cluster, establish inclusion or prove finality. See the [SDK methodology](https://github.com/qavvi/qavvi-agent-kit/blob/main/docs/readiness.md).
 - The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies the two recorded fixtures. The legacy binary is the first Ed25519 attempt in `edgenet-001.json`. The JSON fixture preserves the recorded ML-DSA-44 transfer.
+- [The archived transfer at slot 555506](fixtures/edgenet-transfer-555506.json) contains only the `record` field from [Agent Kit's public Edgenet example](https://github.com/qavvi/qavvi-agent-kit/blob/4a30ccf0d91bd8c874d33bf351c2bae576e214ae/examples/solana/edgenet-ml-dsa-transfer.json).
 - The mixed binary is the original transaction from the [Solana Kit interoperability fixture](https://github.com/qavvi/qavvi-agent-kit/blob/ee1ae506a41c9ffff3e4cf4e166ed47338435775/tests/interop/solana-kit/fixtures/mixed.json). Its signatures verify offline. This synthetic example has no execution or settlement evidence.
 
 ## Rebuild and test

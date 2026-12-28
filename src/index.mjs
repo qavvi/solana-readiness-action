@@ -6,6 +6,8 @@ import { planSignerBudget } from "@qavvi/capsules/benchmark";
 const descriptions = {
   "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. Use 64 lowercase hex digits for baseline-sha256. Preserving ML positions requires a pinned baseline.",
   "invalid-input": "Check the workspace path, size and file format. Use a separate record only with signed binary input.",
+  "missing-transaction-id": "Set expected-transaction-id from a trusted source when require-transaction-id is true.",
+  "transaction-id-mismatch": "The verified candidate does not match the expected transaction ID.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
   "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
@@ -128,6 +130,10 @@ function evaluate() {
     const requireMlDsa44 = flag("REQUIRE-ML");
     const requirePayer = flag("REQUIRE-ML-PAYER");
     const requireReplay = flag("REQUIRE-REPLAY");
+    // Actions may supply an empty string for an unset workflow variable.
+    const requireId = flag("REQUIRE-TRANSACTION-ID");
+    const expectedId = process.env["INPUT_EXPECTED-TRANSACTION-ID"];
+    if (requireId && !expectedId) return { issues: ["missing-transaction-id"] };
     stage = "invalid-input";
     const { wire, snapshot, files } = readInputs(
       process.env.GITHUB_WORKSPACE,
@@ -140,6 +146,10 @@ function evaluate() {
       minFreeBytes: free,
       requireMlDsa44,
     });
+    // Compare only the SDK-derived ID after checking all signatures. An
+    // external pin applies to the candidate, never to a label or baseline.
+    if (expectedId && tx.transactionId !== expectedId)
+      return { issues: ["transaction-id-mismatch"] };
     if (requirePayer && tx.feePayerScheme !== "ML-DSA-44" && !requireMlDsa44) {
       issues.push("payer-not-ml");
     }
@@ -160,6 +170,7 @@ function evaluate() {
       "remaining-bytes": tx.projection?.remainingBytes ?? "",
       "balance-replay-verified": replay?.balanceReplayVerified ?? false,
     };
+    if (expectedId) metrics["transaction-id-matched"] = true;
     const plan = process.env["INPUT_SIGNER-PLAN"];
     if (plan) {
       stage = "invalid-signer-plan";
@@ -195,6 +206,7 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       "| Check | Result |",
       "| --- | --- |",
       "| Signed transaction | " + m.format + ", " + m["wire-bytes"] + " bytes |",
+      ...(m["transaction-id-matched"] ? ["| Expected transaction ID | Matched |"] : []),
       "| Fee payer | " + m["fee-payer-scheme"] + " |",
       "| Verified signatures | " + m["ml-dsa-44"] + " ML-DSA-44, " + m.ed25519 + " Ed25519 |",
       "| ML-DSA-44 required | " + mlRequired + " |",

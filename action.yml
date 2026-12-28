@@ -9,6 +9,12 @@ inputs:
   transaction:
     description: Workspace path to a signed binary transaction or a base64 getTransaction result (.json).
     required: true
+  expected-transaction-id:
+    description: Match this separately trusted ID against the verified candidate transaction. Any nonempty value enables the check.
+    required: false
+  require-transaction-id:
+    description: Fail if expected-transaction-id is missing or empty. Use this for workflow variables.
+    default: 'false'
   record:
     description: Optional path to a getTransaction JSON result for matching a separate signed binary.
     required: false
@@ -49,6 +55,8 @@ outputs:
     description: Current transaction format (legacy, v0 or v2).
   signatures-verified:
     description: True after every required signature has been checked.
+  transaction-id-matched:
+    description: True when the verified candidate matched the supplied ID. Absent without a pin or when metrics are withheld.
   fee-payer-scheme:
     description: Signature scheme of the current fee payer.
   ml-dsa-44:
