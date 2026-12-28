@@ -5501,7 +5501,16 @@ function evaluate() {
       stage = "invalid-baseline";
       Object.assign(metrics, compare(policy, files, tx, issues));
     }
-    return { metrics, issues, free, hasRecord: Boolean(replay2), maxGrowth: policy?.maxGrowth };
+    return {
+      metrics,
+      issues,
+      free,
+      hasRecord: Boolean(replay2),
+      maxGrowth: policy?.maxGrowth,
+      requireMlDsa44,
+      requirePayer,
+      requireReplay
+    };
   } catch {
     return { issues: [stage] };
   }
@@ -5509,12 +5518,13 @@ function evaluate() {
 function displayBytes(bytes) {
   return bytes === "" ? "Unavailable" : bytes;
 }
-function report({ issues, metrics, free, hasRecord, maxGrowth }) {
+function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, requirePayer, requireReplay }) {
   const passed = issues.length === 0;
   const outputs = { passed, issues: issues.join(","), ...metrics };
   const rows = ["## Solana readiness " + (passed ? "passed" : "failed"), ""];
   if (metrics) {
     const m = metrics;
+    const mlRequired = requireMlDsa44 ? "All signers" : requirePayer ? "Fee payer only" : "No";
     const replay2 = m["balance-replay-verified"] ? "Verified" : hasRecord ? "Unavailable" : "No snapshot";
     rows.push(
       "| Check | Result |",
@@ -5522,10 +5532,12 @@ function report({ issues, metrics, free, hasRecord, maxGrowth }) {
       "| Signed transaction | " + m.format + ", " + m["wire-bytes"] + " bytes |",
       "| Fee payer | " + m["fee-payer-scheme"] + " |",
       "| Verified signatures | " + m["ml-dsa-44"] + " ML-DSA-44, " + m.ed25519 + " Ed25519 |",
+      "| ML-DSA-44 required | " + mlRequired + " |",
       "| Projected v2 bytes | " + displayBytes(m["projected-bytes"]) + " |",
       "| Remaining bytes | " + displayBytes(m["remaining-bytes"]) + " |",
       "| Required free bytes | " + free + " |",
       "| Balance replay | " + replay2 + " |",
+      "| Balance replay required | " + (requireReplay ? "Yes" : "No") + " |",
       ""
     );
     if (m["plan-fee-payer-scheme"]) rows.push(

@@ -134,7 +134,11 @@ Malformed candidate JSON returns `invalid-input`. Conflicting candidate identifi
 
 ## Read the results
 
-The job summary shows the measured and projected sizes side by side. The action exits with a failure on any issue and writes these step outputs.
+The job summary shows which checks you required alongside the observed signatures, balance replay and size estimates. Two runs can verify the same transfer but enforce different policies. For example, a successful balance replay can appear even when your workflow allows a missing snapshot.
+
+In this revision, `ML-DSA-44 required` shows `No`, `Fee payer only` or `All signers`. Requiring all signers takes precedence when both signer flags are enabled. `Balance replay required` shows `Yes` or `No`. These rows describe the signed transaction's policy, independent of any migration plan. They appear whenever the action can report transaction metrics, including when a policy check fails. The original `v1.0.0` tag predates these rows.
+
+The action exits with a failure on any issue and writes these step outputs.
 
 | Outputs | Meaning |
 | --- | --- |

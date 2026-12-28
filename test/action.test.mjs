@@ -44,14 +44,27 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
   assert.equal(out.passed, String(!expected));
   assert.equal(result.status, expected ? 1 : 0);
   assert.ok(result.stdout.includes(summary));
-  for (const line of summaryLines) assert.ok(summary.includes(line), "missing summary line " + line);
+  const rows = summary.split("\n");
+  for (const line of summaryLines) {
+    const found = line.startsWith("|") ? rows.includes(line) : summary.includes(line);
+    assert.ok(found, "missing summary line " + line);
+  }
   if (!inputs.baseline) assert.ok(!summary.includes("### Projected size comparison"));
   assert.ok(!expected || result.stderr.includes("::error::"));
   return out;
 }
 
+test("the default summary distinguishes ML-DSA-44 and replay results from requirements", t => {
+  check(t, {}, "", {}, [
+    "| ML-DSA-44 required | No |", "| Balance replay required | No |",
+    "| Verified signatures | 1 ML-DSA-44, 0 Ed25519 |", "| Balance replay | Verified |",
+  ]);
+});
+
 test("recorded ML-DSA-44 transfer passes strict requirements at the exact boundary", t => {
-  const out = check(t, { "min-free": "4294", "require-ml": "true", "require-replay": "true" });
+  const out = check(t, { "min-free": "4294", "require-ml": "true", "require-replay": "true" }, "", {}, [
+    "| ML-DSA-44 required | All signers |", "| Balance replay required | Yes |",
+  ]);
   assert.deepEqual(out, {
     passed: "true", issues: "", format: "v2", "signatures-verified": "true",
     "fee-payer-scheme": "ML-DSA-44", "ml-dsa-44": "1", ed25519: "0",
@@ -261,7 +274,9 @@ test("the signed mixed transfer distinguishes today's signatures, an ordered pla
   assert.equal(digest(mixed), "d246626477b5a76ecb022f4fd61a63c4438fcc7ff09a6ec8afbfa45c15296347");
   const files = { "mixed.bin": mixed };
   const tx = { transaction: "mixed.bin", "require-ml-payer": "true", "min-free": "528" };
-  const current = check(t, tx, "", files);
+  const current = check(t, tx, "", files, [
+    "| ML-DSA-44 required | Fee payer only |", "| Balance replay required | No |",
+  ]);
   assert.equal(current["wire-bytes"], "3995");
   assert.equal(current["projected-bytes"], "7664");
   assert.equal(current["remaining-bytes"], "528");
@@ -280,7 +295,11 @@ test("the signed mixed transfer distinguishes today's signatures, an ordered pla
   assert.equal(full["plan-remaining-bytes"], "528");
   assert.equal(full["ml-dsa-44"], "1");
   assert.equal(full["plan-ml-dsa-44"], "2");
-  check(t, { ...upgrade, "require-ml": "true", "require-replay": "true" }, "ed25519-present,replay-unavailable", files);
+  check(t, { ...upgrade, "require-ml": "true", "require-replay": "true" }, "ed25519-present,replay-unavailable", files, [
+    "| ML-DSA-44 required | All signers |", "| Balance replay required | Yes |",
+    "| Verified signatures | 1 ML-DSA-44, 1 Ed25519 |", "| Balance replay | No snapshot |",
+    "| Planned signers | 2 ML-DSA-44, 0 Ed25519 |",
+  ]);
   check(t, { ...plan, "min-free": "529" }, "insufficient-room", files);
   const growth = check(t, { ...plan, ...compare, "max-growth": "3765" }, "growth-exceeded", files);
   assert.equal(growth["projected-growth-bytes"], "3766");
@@ -350,6 +369,7 @@ test("the pinned legacy and ML-DSA-44 transfers have the same projected size", t
   const original = check(t, { ...candidate, baseline: "", "max-growth": "", "baseline-sha256": "" });
   const pinned = { ...compare, "baseline-sha256": digest(legacy), ...candidate };
   const out = check(t, pinned, "", {}, [
+    "| ML-DSA-44 required | All signers |", "| Balance replay required | Yes |",
     "| Signed | 215 | 3898 |", "| Projected v2 | 3898 | 3898 |", "| Remaining | 4294 | 4294 |",
     "| 0 | 0 | 0 |", "Baseline signatures verified. File checksum matched.",
   ]);
