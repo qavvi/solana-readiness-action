@@ -661,6 +661,60 @@ const staged = {
 const retention = { "preserve-ml-positions": "true" };
 const positions = { "pair.bin": paired, "mixed.bin": mixed };
 
+test("a missing baseline variable cannot turn growth into a passing size reduction", t => {
+  const candidate = {
+    ...compare, transaction: "mixed.bin",
+    "transaction-sha256": digest(mixed), "require-evidence-pins": "true",
+  };
+  const strict = { ...candidate, "require-baseline-pin": "true" };
+  const approved = { ...strict, "baseline-sha256": digest(legacy) };
+  const original = check(t, approved, "growth-exceeded", positions);
+  assert.equal(original["projected-growth-bytes"], "3766");
+  assert.equal(original["baseline-pinned"], "true");
+  assert.equal(original["transaction-pinned"], "true");
+
+  // Same two paths and same candidate. A different valid signed baseline
+  // makes an unpinned comparison pass even with mandatory candidate pins.
+  const swapped = { ...positions, "legacy.bin": paired };
+  const optional = check(t, candidate, "", swapped);
+  assert.equal(optional["projected-growth-bytes"], "-195");
+  assert.equal(optional["baseline-pinned"], "false");
+  assert.deepEqual(check(t, {
+    ...candidate, "require-baseline-pin": "false", "baseline-sha256": "",
+  }, "", swapped), optional);
+  assert.deepEqual(check(t, { ...strict, "baseline-sha256": "" }, "missing-baseline-pin", swapped),
+    { passed: "false", issues: "missing-baseline-pin" });
+  assert.deepEqual(check(t, approved, "invalid-baseline", swapped),
+    { passed: "false", issues: "invalid-baseline" });
+});
+
+test("a required baseline pin is checked before opening any transaction", t => {
+  const required = { "require-baseline-pin": "true", transaction: "missing.bin" };
+  for (const config of [{}, compare, { ...compare, "baseline-sha256": "" }]) {
+    const out = check(t, { ...required, ...config }, "missing-baseline-pin", {}, ["baseline-sha256"]);
+    assert.deepEqual(out, { passed: "false", issues: "missing-baseline-pin" });
+  }
+  const pinned = { ...required, "baseline-sha256": digest(legacy) };
+  for (const config of [
+    pinned, { ...pinned, baseline: "legacy.bin" }, { ...pinned, "max-growth": "0" },
+    { ...pinned, ...compare, "baseline-sha256": "private-canary" },
+    { ...pinned, ...compare, "require-baseline-pin": "yes" },
+    { ...pinned, ...compare, "require-baseline-pin": "" },
+  ]) check(t, config, "invalid-policy");
+});
+
+test("requiring a baseline checksum is independent of candidate pins and signer retention", t => {
+  const policy = { ...staged, "require-baseline-pin": "true" };
+  const sizeOnly = check(t, policy, "", positions, ["Baseline signatures verified. File checksum matched."]);
+  assert.equal(sizeOnly["baseline-pinned"], "true");
+  assert.equal(sizeOnly["transaction-pinned"], undefined);
+  assert.equal(sizeOnly["lost-ml-positions"], undefined);
+  check(t, { ...policy, "require-evidence-pins": "true" }, "invalid-evidence-pins", positions);
+  check(t, { ...policy, ...retention }, "ml-position-regression", positions);
+  check(t, { ...retention, ...compare, "require-baseline-pin": "false" }, "invalid-policy");
+  check(t, { ...policy, ...retention, "require-baseline-pin": "yes" }, "invalid-policy", positions);
+});
+
 test("a smaller candidate with an ML payer can still lose ML at a signed position", t => {
   assert.equal(digest(paired), pairPin);
   const sizeOnly = check(t, staged, "", positions);

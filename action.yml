@@ -36,6 +36,9 @@ inputs:
   baseline-sha256:
     description: Optional lowercase SHA-256 hex digest of the entire baseline file. Requires baseline and max-growth.
     required: false
+  require-baseline-pin:
+    description: Require baseline, max-growth and a reviewed baseline-sha256 even when workflow variables are empty. Independent of candidate checksums.
+    default: 'false'
   preserve-ml-positions:
     description: Require ML-DSA-44 at each signed position that uses it in the baseline, payer first. Requires baseline, baseline-sha256 and max-growth.
     default: 'false'

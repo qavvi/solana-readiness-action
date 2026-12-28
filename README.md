@@ -108,6 +108,7 @@ This example runs in a checkout of this repository, as in [the CI workflow](.git
     transaction: fixtures/readiness-transfer.json
     baseline: fixtures/legacy-transfer.bin
     baseline-sha256: 'b38f7be43f37e44d2e565694d596abddc22f94d8e89327565ca18ad103fd4424'
+    require-baseline-pin: 'true'
     max-growth: '0'
     min-free: '4294'
     require-ml: 'true'
@@ -124,7 +125,13 @@ Both projections are the same size, so the zero-growth check passes. If an instr
 
 The action independently verifies both sets of signatures and checks each supplied JSON snapshot for consistency. A failed execution or unavailable projection on either side fails the check. The payer, all-signer and replay requirements apply to the candidate. You can also [retain ML-DSA-44 signer positions from a pinned baseline](#keep-migrated-signer-positions-on-ml-dsa-44). Choose fixtures for the same operation. This check compares sizes and cannot establish that the instructions do equivalent work.
 
-For a release gate, pin the reviewed baseline with `baseline-sha256`. Obtain the value with `shasum -a 256 fixtures/legacy-transfer.bin` on a trusted checkout. Keep the expected value and policy in a protected workflow or another independently reviewed source. Recomputing the expected value from a pull request would allow the change to replace its own baseline. Without a pin, any valid signed fixture in that path can serve as the baseline.
+### Require the reviewed baseline
+
+The [mixed transfer](fixtures/mixed-transfer.bin) projects to 7,664 bytes. Against the 3,898-byte legacy projection it grows by 3,766 bytes and fails a zero-growth check. Replace the baseline with the [two-signer fixture](fixtures/edgenet-two-signers.bin) and the same candidate appears to shrink by 195 bytes. Both baselines have valid signatures.
+
+For a release gate, run `shasum -a 256 fixtures/legacy-transfer.bin` on a trusted checkout. Keep that digest and the policy outside the submitted change. If you use `baseline-sha256: ${{ vars.READINESS_BASELINE_SHA256 }}`, keep `require-baseline-pin: 'true'` in the protected workflow. An unset or empty digest then stops the check before the action reads either transaction. A different file at the same path fails the checksum check.
+
+By default, an empty digest allows an unpinned comparison. A nonempty digest is always enforced. `require-evidence-pins` covers the candidate files separately. `preserve-ml-positions` still requires a pinned baseline even if `require-baseline-pin` is false. Check both `passed` and `baseline-pinned` before accepting a release.
 
 ## Keep migrated signer positions on ML-DSA-44
 
@@ -203,6 +210,7 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `signer-plan` | Empty | Optional list of candidate signer schemes in signed order, payer first. Adds a separate v2 estimate. |
 | `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
 | `baseline-sha256` | Empty | Optional 64-character lowercase SHA-256 hex digest of the entire baseline file, including any JSON whitespace. Requires `baseline` and `max-growth`. |
+| `require-baseline-pin` | `false` | Require a comparison with `baseline`, `baseline-sha256` and `max-growth`, even when workflow variables are empty. |
 | `preserve-ml-positions` | `false` | Keep every signed ML-DSA-44 position from the baseline. Requires `baseline`, `baseline-sha256` and `max-growth`. |
 | `max-growth` | Empty | Largest allowed increase in projected bytes, from 0 to 8192 inclusive. Requires `baseline`. |
 | `min-free` | `0` | Minimum free bytes after projection. Accepts integers from 0 to 8192 inclusive. |
@@ -258,7 +266,7 @@ Incomplete, misplaced or malformed candidate checksums return `invalid-evidence-
 
 An invalid signature fails with `invalid-transaction`. Other input errors use `invalid-input`, `invalid-policy` or `invalid-record`. Size failures use `projection-unavailable`, `over-limit` or `insufficient-room`. Signer policies use `payer-not-ml` or `ed25519-present`. A failed transaction in the snapshot always fails with `execution-failed`. Required replay without a supported snapshot fails with `replay-unavailable`.
 
-A missing comparison input or malformed checksum uses `invalid-policy`. An unsafe baseline path, mismatched checksum, bad signature or inconsistent baseline record returns only `passed=false` and `issues=invalid-baseline`. Other comparison failures use `baseline-execution-failed`, `baseline-projection-unavailable`, `ml-position-regression` or `growth-exceeded` and retain the available metrics.
+When `require-baseline-pin` is true and the checksum is absent or empty, the only outputs are `passed=false` and `issues=missing-baseline-pin`. Other incomplete comparison settings and malformed checksums use `invalid-policy`. An unsafe baseline path, mismatched checksum, bad signature or inconsistent baseline record returns only `passed=false` and `issues=invalid-baseline`. Other comparison failures use `baseline-execution-failed`, `baseline-projection-unavailable`, `ml-position-regression` or `growth-exceeded` and retain the available metrics.
 
 ## Scope
 

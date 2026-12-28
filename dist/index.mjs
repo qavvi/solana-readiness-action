@@ -5383,6 +5383,7 @@ var descriptions = {
   "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
   "invalid-baseline": "Check the separate baseline file, its checksum, signed bytes and any included snapshot.",
+  "missing-baseline-pin": "Set baseline-sha256 from a reviewed source when require-baseline-pin is true.",
   "baseline-execution-failed": "The baseline snapshot reports failed execution.",
   "baseline-projection-unavailable": "The baseline needs resolved lookup tables and a supported v2 layout.",
   "ml-position-regression": "A required ML-DSA-44 signer position is missing or uses another scheme. Check signed order, starting with the payer.",
@@ -5414,10 +5415,9 @@ function evidencePins(record) {
     return null;
   return { transactionPin, recordPin };
 }
-function comparisonPolicy() {
+function comparisonPolicy(sha2562) {
   const baseline = process.env.INPUT_BASELINE;
   const growth = process.env["INPUT_MAX-GROWTH"];
-  const sha2562 = process.env["INPUT_BASELINE-SHA256"];
   const preserve = flag("PRESERVE-ML-POSITIONS");
   if (preserve && !sha2562) throw Error();
   if (!baseline && !growth && !sha2562) return null;
@@ -5496,7 +5496,10 @@ function evaluate() {
   let stage = "invalid-policy";
   try {
     const free = byteLimit(process.env["INPUT_MIN-FREE"] ?? "0");
-    const policy = comparisonPolicy();
+    const baselinePin = process.env["INPUT_BASELINE-SHA256"];
+    if (flag("REQUIRE-BASELINE-PIN") && !baselinePin)
+      return { issues: ["missing-baseline-pin"] };
+    const policy = comparisonPolicy(baselinePin);
     const requireMlDsa44 = flag("REQUIRE-ML");
     const requirePayer = flag("REQUIRE-ML-PAYER");
     const requireReplay = flag("REQUIRE-REPLAY");
