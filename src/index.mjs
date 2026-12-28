@@ -1,10 +1,13 @@
 import { appendFileSync } from "node:fs";
 import { assessReadiness, inspectReadiness, verifyReadinessExecution } from "@qavvi/capsules/readiness";
-import { readInputs } from "./read.mjs";
+import { ChecksumMismatch, readInputs } from "./read.mjs";
 import { planSignerBudget } from "@qavvi/capsules/benchmark";
 
 const descriptions = {
   "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. Use 64 lowercase hex digits for baseline-sha256. Preserving ML positions requires a pinned baseline.",
+  "invalid-evidence-pins": "Supply 64 lowercase hex digits for transaction-sha256 and, only with a separate record, record-sha256.",
+  "transaction-checksum-mismatch": "The transaction file differs from the reviewed file.",
+  "record-checksum-mismatch": "The separate record differs from the reviewed file.",
   "invalid-input": "Check the workspace path, size and file format. Use a separate record only with signed binary input.",
   "missing-transaction-id": "Set expected-transaction-id from a trusted source when require-transaction-id is true.",
   "transaction-id-mismatch": "The verified candidate does not match the expected transaction ID.",
@@ -34,6 +37,18 @@ function flag(name) {
 function byteLimit(value) {
   if (!/^(0|[1-9][0-9]{0,3})$/.test(value) || Number(value) > 8192) throw Error();
   return Number(value);
+}
+
+function evidencePins(record) {
+  const required = flag("REQUIRE-EVIDENCE-PINS");
+  const transactionPin = process.env["INPUT_TRANSACTION-SHA256"];
+  const recordPin = process.env["INPUT_RECORD-SHA256"];
+  // Opt in as a unit so adding a second file cannot leave its contents unchecked.
+  if (!required && !transactionPin && !recordPin) return {};
+  const digest = /^[a-f0-9]{64}$/;
+  if (!digest.test(transactionPin ?? "") || (record ? !digest.test(recordPin ?? "") : recordPin))
+    return null;
+  return { transactionPin, recordPin };
 }
 
 function comparisonPolicy() {
@@ -80,7 +95,7 @@ function checkSnapshot(wire, snapshot) {
 }
 
 function compare({ baseline, maxGrowth, sha256, preserve }, files, tx, issues) {
-  const prior = readInputs(process.env.GITHUB_WORKSPACE, baseline, undefined, sha256);
+  const prior = readInputs(process.env.GITHUB_WORKSPACE, baseline, undefined, { transactionPin: sha256 });
   if (files.includes(prior.files[0])) throw Error();
   // Only the candidate must satisfy today's limits and migration requirements.
   const before = inspectReadiness(prior.wire);
@@ -134,11 +149,12 @@ function evaluate() {
     const requireId = flag("REQUIRE-TRANSACTION-ID");
     const expectedId = process.env["INPUT_EXPECTED-TRANSACTION-ID"];
     if (requireId && !expectedId) return { issues: ["missing-transaction-id"] };
+    const record = process.env.INPUT_RECORD;
+    const pins = evidencePins(record);
+    if (!pins) return { issues: ["invalid-evidence-pins"] };
     stage = "invalid-input";
     const { wire, snapshot, files } = readInputs(
-      process.env.GITHUB_WORKSPACE,
-      process.env.INPUT_TRANSACTION,
-      process.env.INPUT_RECORD,
+      process.env.GITHUB_WORKSPACE, process.env.INPUT_TRANSACTION, record, pins,
     );
 
     stage = "invalid-transaction";
@@ -170,6 +186,8 @@ function evaluate() {
       "remaining-bytes": tx.projection?.remainingBytes ?? "",
       "balance-replay-verified": replay?.balanceReplayVerified ?? false,
     };
+    if (pins.transactionPin) metrics["transaction-pinned"] = true;
+    if (pins.recordPin) metrics["record-pinned"] = true;
     if (expectedId) metrics["transaction-id-matched"] = true;
     const plan = process.env["INPUT_SIGNER-PLAN"];
     if (plan) {
@@ -184,7 +202,10 @@ function evaluate() {
       metrics, issues, free, hasRecord: Boolean(replay), maxGrowth: policy?.maxGrowth,
       requireMlDsa44, requirePayer, requireReplay,
     };
-  } catch {
+  } catch (error) {
+    // Keep the existing invalid-baseline result for a baseline checksum failure.
+    if (stage === "invalid-input" && error instanceof ChecksumMismatch)
+      return { issues: [error.role === "record" ? "record-checksum-mismatch" : "transaction-checksum-mismatch"] };
     // Filesystem, parser and SDK errors can include caller-controlled text.
     return { issues: [stage] };
   }
@@ -206,6 +227,8 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       "| Check | Result |",
       "| --- | --- |",
       "| Signed transaction | " + m.format + ", " + m["wire-bytes"] + " bytes |",
+      ...(m["transaction-pinned"] ? ["| Transaction file SHA-256 | Matched |"] : []),
+      ...(m["record-pinned"] ? ["| Record file SHA-256 | Matched |"] : []),
       ...(m["transaction-id-matched"] ? ["| Expected transaction ID | Matched |"] : []),
       "| Fee payer | " + m["fee-payer-scheme"] + " |",
       "| Verified signatures | " + m["ml-dsa-44"] + " ML-DSA-44, " + m.ed25519 + " Ed25519 |",

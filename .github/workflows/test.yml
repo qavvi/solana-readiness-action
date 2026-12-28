@@ -25,6 +25,8 @@ jobs:
         uses: ./
         with:
           transaction: fixtures/readiness-transfer.json
+          transaction-sha256: '4d7cba9633dffaa285035452737f13502359b6197c573109f03c107d7e2b33a5'
+          require-evidence-pins: 'true'
           expected-transaction-id: '156bbff38a6f13cb9ca1de20ba3fafb71f2180836cd18a35db67d9a85e0879ea'
           require-transaction-id: 'true'
           baseline: fixtures/legacy-transfer.bin
@@ -36,6 +38,8 @@ jobs:
       - name: Assert action outputs
         if: >-
           steps.review.outputs.passed != 'true' ||
+          steps.review.outputs.transaction-pinned != 'true' ||
+          steps.review.outputs.record-pinned != '' ||
           steps.review.outputs.transaction-id-matched != 'true' ||
           steps.review.outputs.remaining-bytes != '4294' ||
           steps.review.outputs.baseline-signatures-verified != 'true' ||

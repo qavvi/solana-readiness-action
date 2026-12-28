@@ -5,8 +5,16 @@ import {
 import { isAbsolute, join } from "node:path";
 import { signedBytesFromRecord } from "@qavvi/capsules/readiness";
 
+// Fixed roles let the action distinguish pin failures without exposing a path.
+export class ChecksumMismatch extends Error {
+  constructor(role) {
+    super();
+    this.role = role;
+  }
+}
+
 // Read data from the checkout only. Never resolve a path from transaction content.
-function readFile(root, name, limit, sha256) {
+function readFile(root, name, limit, sha256, role) {
   if (!name || name.length > 4096 || /[\x00-\x1f:\\]/.test(name) || isAbsolute(name)) throw Error();
   let path = root;
   for (const segment of name.split("/")) {
@@ -36,7 +44,8 @@ function readFile(root, name, limit, sha256) {
     }
     checkFile();
     // The pin covers the complete file, including JSON formatting and line endings.
-    if (sha256 && createHash("sha256").update(bytes).digest("hex") !== sha256) throw Error();
+    if (sha256 && createHash("sha256").update(bytes).digest("hex") !== sha256)
+      throw new ChecksumMismatch(role);
     return { bytes, id: original.dev + ":" + original.ino };
   } finally {
     closeSync(file);
@@ -96,13 +105,13 @@ function parseRecord(raw) {
   return record;
 }
 
-export function readInputs(workspace, transaction, record, sha256) {
+export function readInputs(workspace, transaction, record, { transactionPin, recordPin } = {}) {
   if (!isAbsolute(workspace)) throw Error();
   const root = realpathSync.native(workspace);
   const json = transaction.toLowerCase().endsWith(".json");
   if (json && record) throw Error();
-  const file = readFile(root, transaction, json ? jsonLimit : 8192, sha256);
-  const extra = record ? readFile(root, record, jsonLimit) : undefined;
+  const file = readFile(root, transaction, json ? jsonLimit : 8192, transactionPin, "transaction");
+  const extra = record ? readFile(root, record, jsonLimit, recordPin, "record") : undefined;
   const snapshot = json ? parseRecord(file.bytes) : extra ? parseRecord(extra.bytes) : undefined;
   return {
     wire: json ? signedBytesFromRecord(snapshot) : file.bytes,

@@ -38,7 +38,10 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
   const privateText = [root, "private-canary", snapshot.transaction[0].slice(0, 20), "::warning::", "legacy.bin"];
   if (inputs["expected-transaction-id"]?.length >= 40) privateText.push(inputs["expected-transaction-id"]);
   privateText.push(idV2, idLegacy, secondId);
-  if (inputs["baseline-sha256"]) privateText.push(inputs["baseline-sha256"]);
+  for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256"]) {
+    if (inputs[key]) privateText.push(inputs[key]);
+  }
+  privateText.push(archivePin);
   for (const text of privateText) {
     assert.equal(visible.includes(text), false, "private input escaped");
   }
@@ -60,6 +63,90 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
 const secondId = "5f106b7314e9fca327378d3152627dc1067c07ea6b8dea9d8da6f4146e7d20b1";
 const idV2 = "156bbff38a6f13cb9ca1de20ba3fafb71f2180836cd18a35db67d9a85e0879ea";
 const idLegacy = "633Wy8XTKnWMG9bARwFS2WyZJ9QMtEynJPdBjCaRuYFmXom6axTgS36Ny172bVCaBPLKvPqumHj4hQF6KvwGyKWx";
+
+const archive = readFileSync("fixtures/readiness-transfer.json");
+const archivePin = "4d7cba9633dffaa285035452737f13502359b6197c573109f03c107d7e2b33a5";
+const pinnedEvidence = {
+  "require-evidence-pins": "true", "transaction-sha256": archivePin,
+  "expected-transaction-id": idV2, "require-replay": "true",
+};
+
+test("evidence pins distinguish changed RPC metadata even when the signed ID and balances match", t => {
+  assert.equal(digest(archive), archivePin);
+  const changed = archive.toString().replace('"slot": 851974', '"slot": 851975');
+  assert.equal(JSON.parse(changed).slot, 851975);
+  const idOnly = { "expected-transaction-id": idV2, "require-replay": "true" };
+  assert.deepEqual(check(t, idOnly, "", { "record.json": changed }), check(t, idOnly));
+  const out = check(t, pinnedEvidence, "", { "record.json": archive },
+    ["| Transaction file SHA-256 | Matched |", "| Expected transaction ID | Matched |"]);
+  assert.equal(out["transaction-pinned"], "true");
+  assert.equal(out["record-pinned"], undefined);
+  for (const value of [changed, JSON.stringify(snapshot), archive.toString().replaceAll("\n", "\r\n"),
+    Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), archive]), '{ "private-canary":']) {
+    const failure = check(t, pinnedEvidence, "transaction-checksum-mismatch", { "record.json": value });
+    assert.deepEqual(failure, { passed: "false", issues: "transaction-checksum-mismatch" });
+  }
+});
+
+test("evidence pins cover both the signed binary and the separate record before replay", t => {
+  const inputs = { ...pinnedEvidence, transaction: "signed.bin", record: "record.json",
+    "transaction-sha256": digest(signed), "record-sha256": archivePin };
+  const files = { "record.json": archive };
+  const matched = check(t, inputs, "", files, ["| Transaction file SHA-256 | Matched |", "| Record file SHA-256 | Matched |"]);
+  assert.equal(matched["transaction-pinned"], "true");
+  assert.equal(matched["record-pinned"], "true");
+  assert.equal(matched["balance-replay-verified"], "true");
+  for (const value of [JSON.stringify(snapshot), archive.toString().replace("851974", "851975"), "private-canary"]) {
+    assert.deepEqual(check(t, inputs, "record-checksum-mismatch", { "record.json": value }),
+      { passed: "false", issues: "record-checksum-mismatch" });
+  }
+  check(t, { ...inputs, "transaction-sha256": archivePin, "record-sha256": digest(signed) },
+    "transaction-checksum-mismatch", files);
+  check(t, inputs, "transaction-checksum-mismatch", { ...files, "signed.bin": legacy });
+});
+
+test("evidence pins fail closed on incomplete, malformed or misplaced checksums", t => {
+  for (const invalid of [
+    { "require-evidence-pins": "true" },
+    { "require-evidence-pins": "true", "transaction-sha256": "" },
+    { "transaction-sha256": digest(signed), record: "record.json" },
+    { "record-sha256": archivePin, record: "record.json" },
+    { "transaction-sha256": digest(signed), "record-sha256": archivePin },
+    { "transaction-sha256": digest(signed), "record-sha256": "", record: "record.json" },
+    ...[archivePin.toUpperCase(), "x".repeat(64), archivePin.slice(1), archivePin + "\n", "private-canary"].flatMap(value => [
+      { "transaction-sha256": value },
+      { "transaction-sha256": digest(signed), record: "record.json", "record-sha256": value },
+    ]),
+  ]) {
+    assert.deepEqual(check(t, { transaction: "missing.bin", ...invalid }, "invalid-evidence-pins"),
+      { passed: "false", issues: "invalid-evidence-pins" });
+  }
+  check(t, { "require-evidence-pins": "1" }, "invalid-policy");
+  check(t, { "require-evidence-pins": "false", "transaction-sha256": digest(signed) }, "transaction-checksum-mismatch");
+  const empty = check(t, { "require-evidence-pins": "false", "transaction-sha256": "", "record-sha256": "" });
+  assert.deepEqual(empty, check(t));
+  assert.equal(empty["transaction-pinned"], undefined);
+});
+
+test("matching evidence pins do not replace ID, signature, snapshot or baseline checks", t => {
+  const files = { "record.json": archive };
+  check(t, { ...pinnedEvidence, "expected-transaction-id": secondId }, "transaction-id-mismatch", files);
+  const changed = Buffer.from(signed);
+  changed[changed.length - 1] ^= 1;
+  check(t, { ...pinnedEvidence, transaction: "signed.bin", "transaction-sha256": digest(changed) },
+    "invalid-transaction", { "signed.bin": changed });
+  const altered = structuredClone(snapshot);
+  altered.meta.postBalances[0]++;
+  const raw = JSON.stringify(altered);
+  check(t, { "transaction-sha256": digest(raw) }, "invalid-record", { "record.json": raw });
+  check(t, { ...pinnedEvidence, baseline: "legacy.bin", "max-growth": "0", "baseline-sha256": digest(signed) },
+    "invalid-baseline", files);
+  const metrics = check(t, { ...pinnedEvidence, baseline: "legacy.bin", "max-growth": "0",
+    "baseline-sha256": digest(legacy), "min-free": "4295" }, "insufficient-room", files);
+  assert.equal(metrics["transaction-pinned"], "true");
+  assert.equal(metrics["baseline-pinned"], "true");
+  assert.equal(metrics.passed, "false");
+});
 
 test("two archived v2 transfers both pass replay but cannot substitute for each other", t => {
   const files = { "second.json": readFileSync("fixtures/edgenet-transfer-555506.json") };

@@ -64,6 +64,37 @@ The action verifies the candidate signatures and compares the SDK-derived ID exa
 
 An empty expected ID disables this check unless required. A missing required ID returns `missing-transaction-id`. A nonempty ID always enables comparison, even if the flag is false. A mismatch returns `transaction-id-mismatch`. Both failures emit only `passed=false` and the issue code. The action omits both IDs from its outputs, summary and annotations. GitHub can still display workflow inputs in runner logs. Supply public IDs only.
 
+## Pin the exact evidence files
+
+A transaction ID identifies the signed transaction. An RPC can report a different slot for those same bytes. To detect changes to a reviewed snapshot, pin the entire file before parsing it. The verifier hashes the bytes it actually reads, including whitespace and line endings.
+
+Run this step in a trusted checkout of this revision. It checks the [Edgenet transfer at slot 851974](fixtures/readiness-transfer.json). Changing only the slot to 851975 still passes the ID and balance checks by themselves. The original SHA-256 pin rejects the edited file.
+
+```yaml
+- name: Check the reviewed evidence file
+  id: pinned
+  uses: ./
+  with:
+    transaction: fixtures/readiness-transfer.json
+    transaction-sha256: '4d7cba9633dffaa285035452737f13502359b6197c573109f03c107d7e2b33a5'
+    require-evidence-pins: 'true'
+    expected-transaction-id: '156bbff38a6f13cb9ca1de20ba3fafb71f2180836cd18a35db67d9a85e0879ea'
+    require-transaction-id: 'true'
+    require-replay: 'true'
+```
+
+| Candidate files | Required pins when enabled |
+| --- | --- |
+| Single JSON snapshot | `transaction-sha256` of the complete JSON file |
+| Signed binary only | `transaction-sha256` of the entire binary, including signatures |
+| Signed binary plus separate JSON `record` | `transaction-sha256` of the binary and `record-sha256` of the JSON file |
+
+Either nonempty digest enables checks for every candidate file. Use `require-evidence-pins: 'true'` to fail if all checksum variables are missing or empty. To require a separate snapshot alongside a binary, also require replay and check `record-pinned`. The baseline has its own independent `baseline-sha256` policy.
+
+Review the artifact first and keep its lowercase digest in a protected workflow or repository variable outside the submitted checkout. Pin the action to a reviewed commit supporting these inputs. The original `v1.0.0` tag predates them. Computing both values from the submitted files in the same job cannot detect substitution.
+
+A match only establishes equality with the reviewed bytes. Signatures, transaction ID checks and replay requirements still apply. A checksum cannot prove that an RPC reported the real slot or that a transaction finalized. The SDK's public payment record and a raw RPC result are different files and need separate digests.
+
 ## Limit growth against a reviewed transaction
 
 Keep a signed example of the previous release as `baseline`. Set `max-growth` to the number of extra bytes the new transaction may use after both transactions are projected to all ML-DSA-44 signers. Use `'0'` to allow only an unchanged or smaller projection. Omit both inputs to keep the single-transaction check.
@@ -163,6 +194,9 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `transaction` | Required | Signed transaction bytes up to 8,192 bytes, or a `.json` file containing the [getTransaction](https://solana.com/docs/rpc/http/gettransaction) result object with base64 encoding. Omit the outer JSON-RPC envelope. |
+| `transaction-sha256` | Empty | Lowercase SHA-256 hex digest of the exact `transaction` file. |
+| `record-sha256` | Empty | Lowercase SHA-256 hex digest of a separate `record` file. Requires a transaction checksum. |
+| `require-evidence-pins` | `false` | Require checksums for every supplied candidate file even if checksum inputs are empty. |
 | `expected-transaction-id` | Empty | Separately trusted ID of the candidate. Any nonempty value requires an exact match. |
 | `require-transaction-id` | `false` | Fail when the expected ID is missing or empty. |
 | `record` | Empty | Optional JSON result to match against independently supplied signed binary bytes. |
@@ -200,6 +234,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | Outputs | Meaning |
 | --- | --- |
 | `passed`, `issues` | Boolean result and comma-separated issue codes. These are the only outputs for invalid input, policy, transaction or record. |
+| `transaction-pinned`, `record-pinned` | Each is true only for the corresponding file with a matching checksum. Omitted without that pin or when metrics are withheld. Check `passed` separately. |
 | `transaction-id-matched` | True only for a matching expected ID. Omitted when no ID was supplied or metrics are withheld. Other policies can still fail. |
 | `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
 | `fee-payer-scheme`, `ml-dsa-44`, `ed25519` | Current payer scheme and signer counts by scheme. |
@@ -218,6 +253,8 @@ Comparisons add the following outputs. With either projection unavailable, both 
 | `baseline-ml-positions`, `lost-ml-positions` | Required ML-DSA-44 positions and how many the candidate lost. Only emitted when preservation is enabled and the comparison is valid. |
 | `projected-growth-bytes` | Candidate projected bytes minus baseline projected bytes. A negative number is a reduction. |
 | `growth-remaining-bytes` | `max-growth` minus projected growth. A negative result means the growth allowance was exceeded. The separate `remaining-bytes` output still measures the absolute size limit. |
+
+Incomplete, misplaced or malformed candidate checksums return `invalid-evidence-pins`. A change to the transaction file returns `transaction-checksum-mismatch`. A change to a separate record returns `record-checksum-mismatch`. These failures emit only `passed=false` and the fixed issue code.
 
 An invalid signature fails with `invalid-transaction`. Other input errors use `invalid-input`, `invalid-policy` or `invalid-record`. Size failures use `projection-unavailable`, `over-limit` or `insufficient-room`. Signer policies use `payer-not-ml` or `ed25519-present`. A failed transaction in the snapshot always fails with `execution-failed`. Required replay without a supported snapshot fails with `replay-unavailable`.
 

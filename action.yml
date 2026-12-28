@@ -9,6 +9,15 @@ inputs:
   transaction:
     description: Workspace path to a signed binary transaction or a base64 getTransaction result (.json).
     required: true
+  transaction-sha256:
+    description: Reviewed lowercase SHA-256 hex digest of the exact candidate file. When pinning, supply a digest for every candidate file.
+    required: false
+  record-sha256:
+    description: Reviewed lowercase SHA-256 hex digest of the separate record file. Use only with record and transaction-sha256.
+    required: false
+  require-evidence-pins:
+    description: Require SHA-256 digests for the transaction and any separate record even if workflow variables are empty.
+    default: 'false'
   expected-transaction-id:
     description: Match this separately trusted ID against the verified candidate transaction. Any nonempty value enables the check.
     required: false
@@ -55,6 +64,10 @@ outputs:
     description: Current transaction format (legacy, v0 or v2).
   signatures-verified:
     description: True after every required signature has been checked.
+  transaction-pinned:
+    description: True when the candidate file matched a supplied digest. Omitted without a pin or when metrics are withheld.
+  record-pinned:
+    description: True when a separate record matched a supplied digest. Omitted without a separate pin or when metrics are withheld.
   transaction-id-matched:
     description: True when the verified candidate matched the supplied ID. Absent without a pin or when metrics are withheld.
   fee-payer-scheme:
