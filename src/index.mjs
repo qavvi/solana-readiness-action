@@ -2,6 +2,7 @@ import { appendFileSync } from "node:fs";
 import { assessReadiness, inspectReadiness, verifyReadinessExecution } from "@qavvi/capsules/readiness";
 import { ChecksumMismatch, readInputs } from "./read.mjs";
 import { planSignerBudget } from "@qavvi/capsules/benchmark";
+import bs58 from "bs58";
 
 const descriptions = {
   "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. Use 64 lowercase hex digits for baseline-sha256. Preserving ML positions requires a pinned baseline.",
@@ -11,6 +12,9 @@ const descriptions = {
   "invalid-input": "Check the workspace path, size and file format. Use a separate record only with signed binary input.",
   "missing-transaction-id": "Set expected-transaction-id from a trusted source when require-transaction-id is true.",
   "transaction-id-mismatch": "The verified candidate does not match the expected transaction ID.",
+  "missing-fee-payer": "Set expected-fee-payer from a trusted source when require-fee-payer is true.",
+  "invalid-fee-payer": "Supply a nonzero 32-byte Solana address in base58 for expected-fee-payer.",
+  "fee-payer-mismatch": "The first signer of the verified candidate differs from the expected fee payer.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
   "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
@@ -38,6 +42,14 @@ function flag(name) {
 function byteLimit(value) {
   if (!/^(0|[1-9][0-9]{0,3})$/.test(value) || Number(value) > 8192) throw Error();
   return Number(value);
+}
+
+// Match the Capsules address format without assuming an Ed25519 key.
+// Limit work before decoding a workflow input.
+function validPayer(value) {
+  if (value.length < 32 || value.length > 44) return false;
+  const bytes = bs58.decodeUnsafe(value);
+  return bytes?.length === 32 && bytes.some(b => b !== 0) && bs58.encode(bytes) === value;
 }
 
 function evidencePins(record) {
@@ -154,6 +166,9 @@ function evaluate() {
     const requireId = flag("REQUIRE-TRANSACTION-ID");
     const expectedId = process.env["INPUT_EXPECTED-TRANSACTION-ID"];
     if (requireId && !expectedId) return { issues: ["missing-transaction-id"] };
+    const expectedPayer = process.env["INPUT_EXPECTED-FEE-PAYER"];
+    if (flag("REQUIRE-FEE-PAYER") && !expectedPayer) return { issues: ["missing-fee-payer"] };
+    if (expectedPayer && !validPayer(expectedPayer)) return { issues: ["invalid-fee-payer"] };
     const record = process.env.INPUT_RECORD;
     const pins = evidencePins(record);
     if (!pins) return { issues: ["invalid-evidence-pins"] };
@@ -167,10 +182,12 @@ function evaluate() {
       minFreeBytes: free,
       requireMlDsa44,
     });
-    // Compare only the SDK-derived ID after checking all signatures. An
-    // external pin applies to the candidate, never to a label or baseline.
+    // Bind both pins to the signed candidate after verification. Neither
+    // unsigned snapshot fields nor the baseline can supply these values.
     if (expectedId && tx.transactionId !== expectedId)
       return { issues: ["transaction-id-mismatch"] };
+    if (expectedPayer && tx.feePayer !== expectedPayer)
+      return { issues: ["fee-payer-mismatch"] };
     if (requirePayer && tx.feePayerScheme !== "ML-DSA-44" && !requireMlDsa44) {
       issues.push("payer-not-ml");
     }
@@ -194,6 +211,7 @@ function evaluate() {
     if (pins.transactionPin) metrics["transaction-pinned"] = true;
     if (pins.recordPin) metrics["record-pinned"] = true;
     if (expectedId) metrics["transaction-id-matched"] = true;
+    if (expectedPayer) metrics["fee-payer-matched"] = true;
     const plan = process.env["INPUT_SIGNER-PLAN"];
     if (plan) {
       stage = "invalid-signer-plan";
@@ -236,6 +254,7 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       ...(m["record-pinned"] ? ["| Record file SHA-256 | Matched |"] : []),
       ...(m["transaction-id-matched"] ? ["| Expected transaction ID | Matched |"] : []),
       "| Fee payer | " + m["fee-payer-scheme"] + " |",
+      ...(m["fee-payer-matched"] ? ["| Expected fee payer | Matched |"] : []),
       "| Verified signatures | " + m["ml-dsa-44"] + " ML-DSA-44, " + m.ed25519 + " Ed25519 |",
       "| ML-DSA-44 required | " + mlRequired + " |",
       "| Projected v2 bytes | " + displayBytes(m["projected-bytes"]) + " |",

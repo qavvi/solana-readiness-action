@@ -12,7 +12,8 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@qavvi/capsules": "0.30.1"
+    "@qavvi/capsules": "0.30.1",
+    "bs58": "6.0.0"
   },
   "devDependencies": {
     "esbuild": "0.28.2"

@@ -37,7 +37,8 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
   const visible = [result.stdout, result.stderr, raw, summary].join("\n");
   const privateText = [root, "private-canary", snapshot.transaction[0].slice(0, 20), "::warning::", "legacy.bin"];
   if (inputs["expected-transaction-id"]?.length >= 40) privateText.push(inputs["expected-transaction-id"]);
-  privateText.push(idV2, idLegacy, secondId);
+  privateText.push(idV2, idLegacy, secondId, reviewedPayer, secondPayer);
+  if (inputs["expected-fee-payer"]?.length >= 32) privateText.push(inputs["expected-fee-payer"]);
   for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256"]) {
     if (inputs[key]) privateText.push(inputs[key]);
   }
@@ -660,6 +661,95 @@ const staged = {
 };
 const retention = { "preserve-ml-positions": "true" };
 const positions = { "pair.bin": paired, "mixed.bin": mixed };
+
+const reviewedPayer = "DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL";
+const second = readFileSync("fixtures/edgenet-transfer-555506.json");
+const secondPayer = inspectReadiness(Buffer.from(JSON.parse(second).transaction[0], "base64")).feePayer;
+const sponsor = { "expected-fee-payer": reviewedPayer, "require-fee-payer": "true" };
+
+test("a fee payer pin distinguishes equally sized ML transfers even with replay and retained positions", t => {
+  const files = { "second.json": second };
+  const comparison = {
+    baseline: "second.json", "baseline-sha256": digest(second), "max-growth": "0",
+    "preserve-ml-positions": "true", "require-ml-payer": "true", "require-replay": "true",
+  };
+  const prior = check(t, comparison, "", files);
+  assert.equal(prior["fee-payer-matched"], undefined);
+  assert.deepEqual(check(t, { ...comparison, "expected-fee-payer": "", "require-fee-payer": "false" }, "", files), prior);
+  const out = check(t, { ...comparison, ...sponsor }, "", files, ["| Expected fee payer | Matched |"]);
+  assert.deepEqual(out, { ...prior, "fee-payer-matched": "true" });
+  assert.equal(out["lost-ml-positions"], "0");
+  assert.equal(out["projected-growth-bytes"], "0");
+  // Matching the baseline payer alone cannot satisfy a candidate pin.
+  for (const inputs of [
+    { ...comparison, "expected-fee-payer": secondPayer, "require-fee-payer": "false" },
+    { ...sponsor, transaction: "second.json", "expected-transaction-id": secondId },
+  ]) {
+    assert.deepEqual(check(t, inputs, "fee-payer-mismatch", files),
+      { passed: "false", issues: "fee-payer-mismatch" });
+  }
+});
+
+test("one sponsor can sign distinct transactions while ID and signature scheme checks stay independent", t => {
+  const next = readFileSync("fixtures/legacy-transfer-845210.bin");
+  assert.equal(digest(next), "6203b82a5dd15ca0ef5a15f62dfce8f3af12f05d43d722d7d24566a20d2d60b1");
+  const files = { "next.bin": next };
+  const same = { "expected-fee-payer": inspectReadiness(legacy).feePayer };
+  for (const transaction of ["legacy.bin", "next.bin"])
+    assert.equal(check(t, { ...same, transaction }, "", files)["fee-payer-matched"], "true");
+  const inputs = { ...same, transaction: "next.bin" };
+  check(t, { ...inputs, "expected-transaction-id": idLegacy }, "transaction-id-mismatch", files);
+  const failed = check(t, { ...inputs, "require-ml-payer": "true", "signer-plan": "ML-DSA-44" },
+    "payer-not-ml", files);
+  assert.equal(failed["fee-payer-matched"], "true");
+  assert.equal(failed.passed, "false");
+});
+
+test("other valid signers and unsigned metadata cannot stand in for the first signer", t => {
+  for (const wire of [mixed, paired]) {
+    const [first, other] = inspectReadiness(wire).signers;
+    const files = { "pair.bin": wire };
+    const inputs = { transaction: "pair.bin", "require-ml-payer": "true" };
+    assert.equal(check(t, { ...inputs, "expected-fee-payer": first.address }, "", files)["fee-payer-matched"], "true");
+    check(t, { ...inputs, "expected-fee-payer": other.address }, "fee-payer-mismatch", files);
+  }
+  const edited = JSON.stringify({ ...snapshot, feePayer: secondPayer });
+  check(t, { "expected-fee-payer": secondPayer }, "fee-payer-mismatch", { "record.json": edited });
+});
+
+test("a missing required or malformed fee payer fails before file access", t => {
+  const required = { transaction: "missing.bin", "require-fee-payer": "true" };
+  for (const inputs of [required, { ...required, "expected-fee-payer": "" }])
+    assert.deepEqual(check(t, inputs, "missing-fee-payer"), { passed: "false", issues: "missing-fee-payer" });
+  check(t, { ...sponsor, "require-fee-payer": "yes" }, "invalid-policy");
+  for (const value of [
+    " ", "1".repeat(32), "1".repeat(32) + "2", "0".repeat(44),
+    "2".repeat(32), "z".repeat(44), " " + reviewedPayer, reviewedPayer + "\n",
+    "private-canary\n::warning::test", "x".repeat(2048),
+  ]) {
+    const out = check(t, { transaction: "missing.bin", "expected-fee-payer": value }, "invalid-fee-payer");
+    assert.deepEqual(out, { passed: "false", issues: "invalid-fee-payer" });
+  }
+});
+
+test("the fee payer check requires verified bytes and cannot replace independent evidence checks", t => {
+  const inputs = { ...sponsor, ...pinnedEvidence };
+  const matched = check(t, inputs, "", { "record.json": archive });
+  assert.equal(matched["fee-payer-matched"], "true");
+  assert.equal(matched["transaction-id-matched"], "true");
+  check(t, inputs, "transaction-checksum-mismatch");
+  const damaged = Buffer.from(signed);
+  damaged[damaged.length - 1] ^= 1;
+  check(t, { transaction: "signed.bin", "expected-fee-payer": secondPayer }, "invalid-transaction",
+    { "signed.bin": damaged });
+  const separate = { ...sponsor, transaction: "signed.bin", record: "record.json" };
+  const bad = structuredClone(snapshot);
+  bad.meta.postBalances[0]++;
+  const files = { "record.json": JSON.stringify(bad) };
+  assert.deepEqual(check(t, separate, "invalid-record", files), { passed: "false", issues: "invalid-record" });
+  check(t, { ...separate, "expected-fee-payer": secondPayer }, "fee-payer-mismatch", files);
+  check(t, { ...sponsor, baseline: "missing.bin", "max-growth": "0" }, "invalid-baseline");
+});
 
 test("a missing baseline variable cannot turn growth into a passing size reduction", t => {
   const candidate = {

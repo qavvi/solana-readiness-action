@@ -8,7 +8,7 @@ A [recorded Ed25519 transfer](fixtures/legacy-transfer.bin) uses 215 bytes today
 
 To catch changes before they use up the remaining space, [compare two signed transactions](#limit-growth-against-a-reviewed-transaction) and set a maximum increase in projected bytes.
 
-If a fee payer and a sender migrate at different times, [estimate a mixed signer layout](#plan-a-migration-in-stages) alongside the full migration check.
+To verify the account paying for each transaction, [check the sponsor address](#keep-a-sponsor-across-different-transactions). If a fee payer and a sender migrate at different times, [estimate a mixed signer layout](#plan-a-migration-in-stages) alongside the full migration check.
 
 To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
 
@@ -63,6 +63,30 @@ For pull requests, keep the workflow and verifier outside the candidate's contro
 The action verifies the candidate signatures and compares the SDK-derived ID exactly before checking replay or the baseline. Legacy and v0 use the first signature in base58. Edgenet v2 uses a lowercase hex message ID. Each signature still has to verify. A v2 match alone cannot identify the exact signature bytes. This check cannot authenticate the network, snapshot metadata, block inclusion or finality.
 
 An empty expected ID disables this check unless required. A missing required ID returns `missing-transaction-id`. A nonempty ID always enables comparison, even if the flag is false. A mismatch returns `transaction-id-mismatch`. Both failures emit only `passed=false` and the issue code. The action omits both IDs from its outputs, summary and annotations. GitHub can still display workflow inputs in runner logs. Supply public IDs only.
+
+## Keep a sponsor across different transactions
+
+If your app pays fees for customers, the transaction ID changes with each request. Use `expected-fee-payer` to require the same sponsor. The action verifies every signature and compares the candidate's first signer with the public address you supply. A second signer, the baseline payer and a proposed migration plan cannot satisfy the check.
+
+Try this in a trusted checkout of this revision. The [transfer at slot 851974](fixtures/readiness-transfer.json) passes. Substitute [the transfer at slot 555506](fixtures/edgenet-transfer-555506.json) and the check returns `fee-payer-mismatch`. Both Edgenet transfers use ML-DSA-44 and pass balance replay independently.
+
+```yaml
+- name: Verify the fee sponsor
+  id: sponsor
+  uses: ./
+  with:
+    transaction: fixtures/readiness-transfer.json
+    expected-fee-payer: 'DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL'
+    require-fee-payer: 'true'
+    require-ml-payer: 'true'
+    require-replay: 'true'
+```
+
+In your workflow, pin the action to a reviewed commit with these inputs. The original `v1.0.0` tag predates them. Set `expected-fee-payer: ${{ vars.READINESS_SPONSOR }}` from an independently reviewed source outside the submitted change. Keep `require-fee-payer: 'true'` so a missing variable stops the job before any file read. Use public addresses only. GitHub may display inputs in runner logs even though the action omits addresses from its outputs, summaries and annotations.
+
+Any nonempty value enables the check. Missing required values return `missing-fee-payer`. Malformed addresses return `invalid-fee-payer`. A different verified first signer returns `fee-payer-mismatch`. These failures emit only `passed=false` and the issue code.
+
+Require both `passed` and `fee-payer-matched` to equal `true`. Use `require-ml-payer` to check the sponsor's signature scheme separately. Add `expected-transaction-id` to accept only a particular transaction. A match identifies the historical signer. It cannot establish current authority, payment terms, execution or finality.
 
 ## Pin the exact evidence files
 
@@ -206,6 +230,8 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `require-evidence-pins` | `false` | Require checksums for every supplied candidate file even if checksum inputs are empty. |
 | `expected-transaction-id` | Empty | Separately trusted ID of the candidate. Any nonempty value requires an exact match. |
 | `require-transaction-id` | `false` | Fail when the expected ID is missing or empty. |
+| `expected-fee-payer` | Empty | Independently trusted base58 address of the candidate fee payer. Must encode 32 bytes and cannot be all zero. |
+| `require-fee-payer` | `false` | Fail when the expected fee payer is missing or empty. |
 | `record` | Empty | Optional JSON result to match against independently supplied signed binary bytes. |
 | `signer-plan` | Empty | Optional list of candidate signer schemes in signed order, payer first. Adds a separate v2 estimate. |
 | `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
@@ -245,6 +271,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | `transaction-pinned`, `record-pinned` | Each is true only for the corresponding file with a matching checksum. Omitted without that pin or when metrics are withheld. Check `passed` separately. |
 | `transaction-id-matched` | True only for a matching expected ID. Omitted when no ID was supplied or metrics are withheld. Other policies can still fail. |
 | `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
+| `fee-payer-matched` | True when the first signer matched the expected address. Omitted without a pin or when metrics are withheld. Other checks can still fail. |
 | `fee-payer-scheme`, `ml-dsa-44`, `ed25519` | Current payer scheme and signer counts by scheme. |
 | `wire-bytes`, `projected-bytes`, `remaining-bytes` | Actual size, estimate and remaining space. Negative space means over budget. Unavailable projections leave the last two fields empty. |
 | `balance-replay-verified` | Whether supported balance changes were recomputed from a supplied record. |
@@ -272,7 +299,7 @@ When `require-baseline-pin` is true and the checksum is absent or empty, the onl
 
 - [Qavvi Capsules 0.30.1](https://www.npmjs.com/package/@qavvi/capsules/v/0.30.1) models 3,734 bytes per ML-DSA-44 signer with the SDK's v2 layout. Unresolved v0 address lookup tables and layouts beyond supported account or instruction limits fail the projection. A passing size estimate cannot establish program compatibility or network activation.
 - Supplied records are checked for consistency with the signed transaction. Balance replay supports the SDK's Edgenet System transfer and fixed bilateral swap profiles. An offline record cannot authenticate the cluster, establish inclusion or prove finality. See the [SDK methodology](https://github.com/qavvi/qavvi-agent-kit/blob/main/docs/readiness.md).
-- The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies the two recorded fixtures. The legacy binary is the first Ed25519 attempt in `edgenet-001.json`. The JSON fixture preserves the recorded ML-DSA-44 transfer.
+- The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies the benchmark fixtures. The legacy binaries contain the signed bytes from slots 845179 and [845210](fixtures/legacy-transfer-845210.bin) in `edgenet-001.json`. These two Ed25519 transfers use the same fee payer and distinct transaction IDs. The JSON fixture preserves the recorded ML-DSA-44 transfer.
 - [The archived transfer at slot 555506](fixtures/edgenet-transfer-555506.json) contains only the `record` field from [Agent Kit's public Edgenet example](https://github.com/qavvi/qavvi-agent-kit/blob/4a30ccf0d91bd8c874d33bf351c2bae576e214ae/examples/solana/edgenet-ml-dsa-transfer.json).
 - The mixed binary is the original transaction from the [Solana Kit interoperability fixture](https://github.com/qavvi/qavvi-agent-kit/blob/ee1ae506a41c9ffff3e4cf4e166ed47338435775/tests/interop/solana-kit/fixtures/mixed.json). Its signatures verify offline. This synthetic example has no execution or settlement evidence.
 

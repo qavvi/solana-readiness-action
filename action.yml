@@ -24,6 +24,12 @@ inputs:
   require-transaction-id:
     description: Fail if expected-transaction-id is missing or empty. Use this for workflow variables.
     default: 'false'
+  expected-fee-payer:
+    description: Independently reviewed public Solana address of the candidate fee payer. Any nonempty value requires an exact match.
+    required: false
+  require-fee-payer:
+    description: Fail before reading files if expected-fee-payer is missing or empty. Independent of require-ml-payer.
+    default: 'false'
   record:
     description: Optional path to a getTransaction JSON result for matching a separate signed binary.
     required: false
@@ -73,6 +79,8 @@ outputs:
     description: True when a separate record matched a supplied digest. Omitted without a separate pin or when metrics are withheld.
   transaction-id-matched:
     description: True when the verified candidate matched the supplied ID. Absent without a pin or when metrics are withheld.
+  fee-payer-matched:
+    description: True when the verified first signer matched the expected fee payer. Omitted without a pin or when metrics are withheld.
   fee-payer-scheme:
     description: Signature scheme of the current fee payer.
   ml-dsa-44:
