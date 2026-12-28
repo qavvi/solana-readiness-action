@@ -44,7 +44,12 @@ function readFile(root, name, limit, sha256) {
 }
 
 const jsonLimit = 512 * 1024;
-const integerFields = new Set(["slot", "version", "fee", "computeUnitsConsumed", "accountIndex", "decimals"]);
+// Match the Capsules snapshot reader before passing parsed data to the pinned SDK.
+const integerFields = new Set([
+  "version", "slot", "transactionIndex", "fee", "computeUnitsConsumed",
+  "accountIndex", "decimals", "index", "programIdIndex", "stackHeight",
+]);
+const integerArrays = new Set(["preBalances", "postBalances", "accounts"]);
 
 // Every unquoted colon in valid JSON introduces one object member. Bound
 // nesting before the reviver runs, then compare with the surviving keys.
@@ -75,14 +80,14 @@ function parseRecord(raw) {
       members -= Object.keys(value).length;
     }
     // A fractional token can round to an integer. Check the original spelling
-    // for replay fields without banning fractional SPL display amounts.
+    // for transaction metadata without banning fractional SPL display amounts.
     if (typeof value === "number" &&
         (!Number.isSafeInteger(value) || value < 0 || context.source !== String(value))) {
       if (!Number.isFinite(value) || integerFields.has(key)) throw Error();
       // Array elements are visited before the reviver sees the array's name.
       if (Array.isArray(this)) inexactArrays.add(this);
     }
-    if ((key === "preBalances" || key === "postBalances") && inexactArrays.has(value)) throw Error();
+    if (integerArrays.has(key) && inexactArrays.has(value)) throw Error();
     return value;
   });
   // JSON.parse collapses duplicate names, including escaped aliases.

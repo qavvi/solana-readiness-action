@@ -111,6 +111,43 @@ test("snapshot numbers must be exact before JSON rounding", t => {
   }
 });
 
+test("a rounded transaction position cannot pass replay or a checksum-pinned comparison", t => {
+  const text = JSON.stringify(snapshot);
+  const rounded = text.replace('"transactionIndex":0', '"transaction\\u0049ndex":1e-500');
+  assert.notEqual(rounded, text);
+  assert.deepEqual(JSON.parse(rounded), snapshot);
+  rejectSnapshot(t, rounded);
+});
+
+test("inner instruction positions must be exact before checking the transfer profile", t => {
+  const record = structuredClone(snapshot);
+  record.meta.innerInstructions = [{
+    index: 0, instructions: [{ programIdIndex: 2, accounts: [0, 1], stackHeight: 2, data: "1" }],
+  }];
+  const text = JSON.stringify(record);
+  // The transfer profile rejects even a well-formed extra instruction.
+  rejectSnapshot(t, text, "invalid-record");
+  for (const [from, to] of [
+    ['"index":0', '"index":1e-500'],
+    ['"programIdIndex":2', '"programIdIndex":2.00000000000000001'],
+    ['"stackHeight":2', '"stackHeight":2e0'],
+    ['"accounts":[0,1]', '"acc\\u006funts":[0,1.00000000000000001]'],
+  ]) {
+    const modified = text.replace(from, to);
+    assert.notEqual(modified, text);
+    assert.deepEqual(JSON.parse(modified), record);
+    rejectSnapshot(t, modified);
+  }
+});
+
+test("position checks preserve omitted fields, account strings and unrelated display fractions", t => {
+  const record = { ...snapshot, extra: {
+    accounts: ["private-canary", 0, 1], display: [1.5, 2.75], stackHeight: null,
+  } };
+  delete record.transactionIndex;
+  check(t, { "require-replay": "true" }, "", { "record.json": JSON.stringify(record) });
+});
+
 test("snapshot identifiers must agree with the signed bytes", t => {
   const transactionId = "156bbff38a6f13cb9ca1de20ba3fafb71f2180836cd18a35db67d9a85e0879ea";
   const record = { ...snapshot, transactionId, signature: transactionId };

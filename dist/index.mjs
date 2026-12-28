@@ -5265,7 +5265,19 @@ function readFile(root, name, limit, sha2562) {
   }
 }
 var jsonLimit = 512 * 1024;
-var integerFields = /* @__PURE__ */ new Set(["slot", "version", "fee", "computeUnitsConsumed", "accountIndex", "decimals"]);
+var integerFields = /* @__PURE__ */ new Set([
+  "version",
+  "slot",
+  "transactionIndex",
+  "fee",
+  "computeUnitsConsumed",
+  "accountIndex",
+  "decimals",
+  "index",
+  "programIdIndex",
+  "stackHeight"
+]);
+var integerArrays = /* @__PURE__ */ new Set(["preBalances", "postBalances", "accounts"]);
 function countMembers(text) {
   let members = 0;
   let depth = 0;
@@ -5295,7 +5307,7 @@ function parseRecord(raw) {
       if (!Number.isFinite(value) || integerFields.has(key2)) throw Error();
       if (Array.isArray(this)) inexactArrays.add(this);
     }
-    if ((key2 === "preBalances" || key2 === "postBalances") && inexactArrays.has(value)) throw Error();
+    if (integerArrays.has(key2) && inexactArrays.has(value)) throw Error();
     return value;
   });
   if (members !== 0 || !record || typeof record !== "object" || Array.isArray(record) || ["jsonrpc", "result", "error"].some((key2) => Object.hasOwn(record, key2))) throw Error();
