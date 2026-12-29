@@ -39,6 +39,10 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
   if (inputs["expected-transaction-id"]?.length >= 40) privateText.push(inputs["expected-transaction-id"]);
   privateText.push(idV2, idLegacy, secondId, reviewedPayer, secondPayer);
   if (inputs["expected-fee-payer"]?.length >= 32) privateText.push(inputs["expected-fee-payer"]);
+  for (const key of Object.keys(transfer)) {
+    // Short amounts can also occur in the public signer counts and sizes.
+    if (inputs[key]?.length >= 6) privateText.push(inputs[key]);
+  }
   for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256"]) {
     if (inputs[key]) privateText.push(inputs[key]);
   }
@@ -666,6 +670,123 @@ const reviewedPayer = "DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL";
 const second = readFileSync("fixtures/edgenet-transfer-555506.json");
 const secondPayer = inspectReadiness(Buffer.from(JSON.parse(second).transaction[0], "base64")).feePayer;
 const sponsor = { "expected-fee-payer": reviewedPayer, "require-fee-payer": "true" };
+
+const transfer = {
+  "expected-sender": reviewedPayer,
+  "expected-recipient": "H6JENrXn4t75FSeYDHMxUBYQdTPQp1twK3YzRNpqA7sK",
+  "expected-lamports": "1000000",
+};
+
+function rejectTransfer(t, inputs, issues, files = {}) {
+  assert.deepEqual(check(t, inputs, issues, files), { passed: "false", issues });
+}
+
+test("SOL transfer pins add only a match flag and preserve independent policy failures", t => {
+  const empty = { "expected-sender": "", "expected-recipient": "", "expected-lamports": "" };
+  assert.deepEqual(check(t, { ...empty, "require-sol-transfer": "false" }), check(t));
+  const files = { "record.json": archive };
+  for (const [policy, issues, pins = transfer] of [
+    [{ ...sponsor, ...pinnedEvidence }, "", { ...transfer, "require-sol-transfer": "true" }],
+    [{ transaction: "signed.bin", "require-replay": "true" }, "replay-unavailable"],
+    [{ "min-free": "4295" }, "insufficient-room"],
+    [{ transaction: "legacy.bin", "require-ml": "true" }, "ed25519-present", {
+      "expected-sender": "BbLE4AXXhS3m8cAfz8jBSZ9KUEVqmpsc1jjm8e27gGT4",
+      "expected-recipient": "3uvf4QnWCdpC3oxUykPz5MVAfTK6TkJFDYk6ys1jgJ9J", "expected-lamports": "1000000",
+    }],
+  ]) {
+    const original = check(t, policy, issues, files);
+    const matched = check(t, { ...policy, ...pins }, issues, files, ["| Expected SOL transfer | Matched |"]);
+    assert.deepEqual(matched, { ...original, "sol-transfer-matched": "true" });
+  }
+});
+
+test("SOL transfer pins are required together before file access", t => {
+  const missing = { transaction: "missing.bin" };
+  rejectTransfer(t, { ...missing, "require-sol-transfer": "true" }, "missing-sol-transfer");
+  for (const [key, value] of Object.entries(transfer)) {
+    rejectTransfer(t, { ...missing, [key]: value, "require-sol-transfer": "false" }, "missing-sol-transfer");
+    rejectTransfer(t, { ...missing, ...transfer, [key]: "" }, "missing-sol-transfer");
+  }
+  for (const flag of ["yes", ""]) {
+    rejectTransfer(t, { ...missing, ...transfer, "require-sol-transfer": flag }, "invalid-policy");
+  }
+});
+
+test("SOL transfer pins require distinct nonzero addresses and canonical positive u64 amounts", t => {
+  for (const invalid of [
+    { "expected-recipient": reviewedPayer },
+    { "expected-recipient": "1".repeat(32) },
+    { "expected-sender": "2".repeat(32) },
+    { "expected-sender": " " + reviewedPayer },
+    { "expected-recipient": "private-canary\n::warning::test" },
+    ...["0", "-1", "+1", "01", "1.0", "1e6", " 1", "1\n", "18446744073709551616", "9".repeat(2048)]
+      .map(value => ({ "expected-lamports": value })),
+  ]) {
+    rejectTransfer(t, { transaction: "missing.bin", ...transfer, ...invalid }, "invalid-sol-transfer");
+  }
+  rejectTransfer(t, { ...transfer, "expected-lamports": "18446744073709551615" }, "sol-transfer-mismatch");
+});
+
+test("SOL transfer pins check each signed term and ignore snapshot labels", t => {
+  for (const changed of [
+    { "expected-sender": secondPayer }, { "expected-recipient": secondPayer }, { "expected-lamports": "1000001" },
+  ]) {
+    const pins = { ...transfer, ...changed };
+    const edited = JSON.stringify({ ...snapshot, sender: pins["expected-sender"],
+      recipient: pins["expected-recipient"], lamports: pins["expected-lamports"] });
+    rejectTransfer(t, { ...pins, "require-sol-transfer": "false", "require-replay": "true" },
+      "sol-transfer-mismatch", { "record.json": edited });
+  }
+});
+
+test("SOL transfer pins check verified bytes before replaying a separate record", t => {
+  const inputs = { ...transfer, transaction: "signed.bin", record: "record.json" };
+  const wrong = { ...inputs, "expected-lamports": "1000001" };
+  const damaged = Buffer.from(signed);
+  damaged[damaged.length - 1] ^= 1;
+  rejectTransfer(t, wrong, "invalid-transaction", { "signed.bin": damaged });
+  const bad = structuredClone(snapshot);
+  bad.meta.postBalances[0]++;
+  const files = { "record.json": JSON.stringify(bad) };
+  rejectTransfer(t, wrong, "sol-transfer-mismatch", files);
+  rejectTransfer(t, inputs, "invalid-record", files);
+});
+
+test("SOL transfer terms distinguish equal-size payments with the same verified payer", t => {
+  const funding = readFileSync("fixtures/legacy-funding.bin");
+  assert.equal(digest(funding), "f204192464d6003cc6deb8834f88b34687ab40bdba04cd152e5b02a9699bbfed");
+  const files = { "funding.bin": funding };
+  const payer = "BbLE4AXXhS3m8cAfz8jBSZ9KUEVqmpsc1jjm8e27gGT4";
+  const policy = { transaction: "legacy.bin", "expected-fee-payer": payer };
+  assert.deepEqual(check(t, policy), check(t, { ...policy, transaction: "funding.bin" }, "", files));
+  const order = { ...policy, "expected-sender": payer, "expected-lamports": "1000000",
+    "expected-recipient": "3uvf4QnWCdpC3oxUykPz5MVAfTK6TkJFDYk6ys1jgJ9J", "require-sol-transfer": "true" };
+  assert.equal(check(t, order)["sol-transfer-matched"], "true");
+  // A matching baseline must never substitute for the candidate.
+  rejectTransfer(t, { ...order, transaction: "funding.bin", baseline: "legacy.bin", "max-growth": "0" },
+    "sol-transfer-mismatch", files);
+});
+
+test("SOL transfer pins distinguish a sponsored sender from the fee payer", t => {
+  const inputs = {
+    transaction: "mixed.bin", "expected-fee-payer": "ANs5WiVVQwFjf89gEkMyDbSHCfKm2UznpRjMCkhfaRGz",
+    "expected-sender": "Bow1CGKGDB9mNxeWdw85E2aCthQ1oZX4oFEe7fYT17ew",
+    "expected-recipient": "79cu2QNvp92chEmBhBgcUfERDT9KHnUcr8eiJb5WzKML", "expected-lamports": "1",
+  };
+  const out = check(t, inputs, "", positions);
+  assert.equal(out["sol-transfer-matched"], "true");
+  assert.equal(out["fee-payer-matched"], "true");
+  rejectTransfer(t, { ...inputs, "expected-sender": inputs["expected-fee-payer"] }, "sol-transfer-mismatch", positions);
+});
+
+test("SOL transfer pins reject a matching payment leg inside a replayable swap", t => {
+  const { record, terms } = JSON.parse(readFileSync("node_modules/@qavvi/capsules/examples/solana/edgenet-ml-dsa-swap.json"));
+  const files = { "record.json": JSON.stringify(record) };
+  assert.equal(check(t, {}, "", files)["balance-replay-verified"], "true");
+  rejectTransfer(t, {
+    "expected-sender": terms.buyer, "expected-recipient": terms.seller, "expected-lamports": terms.lamports,
+  }, "sol-transfer-mismatch", files);
+});
 
 test("a fee payer pin distinguishes equally sized ML transfers even with replay and retained positions", t => {
   const files = { "second.json": second };

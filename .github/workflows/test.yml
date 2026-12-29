@@ -45,6 +45,7 @@ jobs:
           steps.review.outputs.record-pinned != '' ||
           steps.review.outputs.transaction-id-matched != 'true' ||
           steps.review.outputs.fee-payer-matched != 'true' ||
+          steps.review.outputs.sol-transfer-matched != '' ||
           steps.review.outputs.remaining-bytes != '4294' ||
           steps.review.outputs.baseline-signatures-verified != 'true' ||
           steps.review.outputs.baseline-pinned != 'true' ||
@@ -57,6 +58,10 @@ jobs:
         uses: ./
         with:
           transaction: fixtures/mixed-transfer.bin
+          expected-sender: 'Bow1CGKGDB9mNxeWdw85E2aCthQ1oZX4oFEe7fYT17ew'
+          expected-recipient: '79cu2QNvp92chEmBhBgcUfERDT9KHnUcr8eiJb5WzKML'
+          expected-lamports: '1'
+          require-sol-transfer: 'true'
           signer-plan: 'ML-DSA-44,Ed25519'
           require-ml-payer: 'true'
           min-free: '528'
@@ -64,6 +69,7 @@ jobs:
         if: >-
           steps.mixed.outputs.passed != 'true' ||
           steps.mixed.outputs.fee-payer-matched != '' ||
+          steps.mixed.outputs.sol-transfer-matched != 'true' ||
           steps.mixed.outputs.signatures-verified != 'true' ||
           steps.mixed.outputs.wire-bytes != '3995' ||
           steps.mixed.outputs.plan-fee-payer-scheme != 'ML-DSA-44' ||

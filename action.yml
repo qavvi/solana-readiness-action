@@ -30,6 +30,18 @@ inputs:
   require-fee-payer:
     description: Fail before reading files if expected-fee-payer is missing or empty. Independent of require-ml-payer.
     default: 'false'
+  expected-sender:
+    description: Base58 address signing the SOL transfer. May differ from the fee payer. Supply all three transfer inputs together.
+    required: false
+  expected-recipient:
+    description: Base58 address receiving the direct SOL transfer. Must differ from expected-sender.
+    required: false
+  expected-lamports:
+    description: Exact positive transfer amount in lamports as a decimal u64 string without leading zeros. Excludes fees.
+    required: false
+  require-sol-transfer:
+    description: Require all three transfer inputs even when workflow variables are empty. Any nonempty transfer input enables the check.
+    default: 'false'
   record:
     description: Optional path to a getTransaction JSON result for matching a separate signed binary.
     required: false
@@ -81,6 +93,8 @@ outputs:
     description: True when the verified candidate matched the supplied ID. Absent without a pin or when metrics are withheld.
   fee-payer-matched:
     description: True when the verified first signer matched the expected fee payer. Omitted without a pin or when metrics are withheld.
+  sol-transfer-matched:
+    description: True when the signed candidate matched the expected direct SOL transfer. Omitted without a check or when metrics are withheld. Does not prove execution.
   fee-payer-scheme:
     description: Signature scheme of the current fee payer.
   ml-dsa-44:

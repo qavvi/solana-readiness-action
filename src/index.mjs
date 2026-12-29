@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { assessReadiness, inspectReadiness, verifyReadinessExecution } from "@qavvi/capsules/readiness";
 import { ChecksumMismatch, readInputs } from "./read.mjs";
+import { matchesSolTransfer } from "./transfer.mjs";
 import { planSignerBudget } from "@qavvi/capsules/benchmark";
 import bs58 from "bs58";
 
@@ -15,6 +16,9 @@ const descriptions = {
   "missing-fee-payer": "Set expected-fee-payer from a trusted source when require-fee-payer is true.",
   "invalid-fee-payer": "Supply a nonzero 32-byte Solana address in base58 for expected-fee-payer.",
   "fee-payer-mismatch": "The first signer of the verified candidate differs from the expected fee payer.",
+  "missing-sol-transfer": "Set expected-sender, expected-recipient and expected-lamports together from the approved order.",
+  "invalid-sol-transfer": "Use distinct nonzero Solana addresses and a positive decimal u64 amount in lamports without leading zeros.",
+  "sol-transfer-mismatch": "The signed candidate must contain only the expected direct SOL transfer. Check the accounts, amount and instructions.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
   "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
@@ -46,10 +50,23 @@ function byteLimit(value) {
 
 // Match the Capsules address format without assuming an Ed25519 key.
 // Limit work before decoding a workflow input.
-function validPayer(value) {
+function validAddress(value) {
   if (value.length < 32 || value.length > 44) return false;
   const bytes = bs58.decodeUnsafe(value);
   return bytes?.length === 32 && bytes.some(b => b !== 0) && bs58.encode(bytes) === value;
+}
+
+function transferPolicy() {
+  const required = flag("REQUIRE-SOL-TRANSFER");
+  const sender = process.env["INPUT_EXPECTED-SENDER"];
+  const recipient = process.env["INPUT_EXPECTED-RECIPIENT"];
+  const lamports = process.env["INPUT_EXPECTED-LAMPORTS"];
+  if (!required && !sender && !recipient && !lamports) return {};
+  if (!sender || !recipient || !lamports) return { issue: "missing-sol-transfer" };
+  if (!validAddress(sender) || !validAddress(recipient) || sender === recipient ||
+      !/^[1-9][0-9]{0,19}$/.test(lamports) || BigInt(lamports) > 0xffff_ffff_ffff_ffffn)
+    return { issue: "invalid-sol-transfer" };
+  return { terms: { sender, recipient, lamports } };
 }
 
 function evidencePins(record) {
@@ -168,7 +185,9 @@ function evaluate() {
     if (requireId && !expectedId) return { issues: ["missing-transaction-id"] };
     const expectedPayer = process.env["INPUT_EXPECTED-FEE-PAYER"];
     if (flag("REQUIRE-FEE-PAYER") && !expectedPayer) return { issues: ["missing-fee-payer"] };
-    if (expectedPayer && !validPayer(expectedPayer)) return { issues: ["invalid-fee-payer"] };
+    if (expectedPayer && !validAddress(expectedPayer)) return { issues: ["invalid-fee-payer"] };
+    const { terms, issue } = transferPolicy();
+    if (issue) return { issues: [issue] };
     const record = process.env.INPUT_RECORD;
     const pins = evidencePins(record);
     if (!pins) return { issues: ["invalid-evidence-pins"] };
@@ -182,12 +201,14 @@ function evaluate() {
       minFreeBytes: free,
       requireMlDsa44,
     });
-    // Bind both pins to the signed candidate after verification. Neither
-    // unsigned snapshot fields nor the baseline can supply these values.
+    // Match only verified candidate instructions and signers. Ignore
+    // order labels in the snapshot and any transfer in the baseline.
     if (expectedId && tx.transactionId !== expectedId)
       return { issues: ["transaction-id-mismatch"] };
     if (expectedPayer && tx.feePayer !== expectedPayer)
       return { issues: ["fee-payer-mismatch"] };
+    if (terms && !matchesSolTransfer(tx, terms))
+      return { issues: ["sol-transfer-mismatch"] };
     if (requirePayer && tx.feePayerScheme !== "ML-DSA-44" && !requireMlDsa44) {
       issues.push("payer-not-ml");
     }
@@ -212,6 +233,7 @@ function evaluate() {
     if (pins.recordPin) metrics["record-pinned"] = true;
     if (expectedId) metrics["transaction-id-matched"] = true;
     if (expectedPayer) metrics["fee-payer-matched"] = true;
+    if (terms) metrics["sol-transfer-matched"] = true;
     const plan = process.env["INPUT_SIGNER-PLAN"];
     if (plan) {
       stage = "invalid-signer-plan";
@@ -255,6 +277,7 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       ...(m["transaction-id-matched"] ? ["| Expected transaction ID | Matched |"] : []),
       "| Fee payer | " + m["fee-payer-scheme"] + " |",
       ...(m["fee-payer-matched"] ? ["| Expected fee payer | Matched |"] : []),
+      ...(m["sol-transfer-matched"] ? ["| Expected SOL transfer | Matched |"] : []),
       "| Verified signatures | " + m["ml-dsa-44"] + " ML-DSA-44, " + m.ed25519 + " Ed25519 |",
       "| ML-DSA-44 required | " + mlRequired + " |",
       "| Projected v2 bytes | " + displayBytes(m["projected-bytes"]) + " |",

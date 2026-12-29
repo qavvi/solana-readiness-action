@@ -8,7 +8,7 @@ A [recorded Ed25519 transfer](fixtures/legacy-transfer.bin) uses 215 bytes today
 
 To catch changes before they use up the remaining space, [compare two signed transactions](#limit-growth-against-a-reviewed-transaction) and set a maximum increase in projected bytes.
 
-To verify the account paying for each transaction, [check the sponsor address](#keep-a-sponsor-across-different-transactions). If a fee payer and a sender migrate at different times, [estimate a mixed signer layout](#plan-a-migration-in-stages) alongside the full migration check.
+To check the sender, recipient and amount, [match a direct SOL transfer to an order](#match-a-direct-sol-transfer-to-an-order). To verify the account paying for each transaction, [check the sponsor address](#keep-a-sponsor-across-different-transactions). If a fee payer and a sender migrate at different times, [estimate a mixed signer layout](#plan-a-migration-in-stages) alongside the full migration check.
 
 To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
 
@@ -87,6 +87,32 @@ In your workflow, pin the action to a reviewed commit with these inputs. The ori
 Any nonempty value enables the check. Missing required values return `missing-fee-payer`. Malformed addresses return `invalid-fee-payer`. A different verified first signer returns `fee-payer-mismatch`. These failures emit only `passed=false` and the issue code.
 
 Require both `passed` and `fee-payer-matched` to equal `true`. Use `require-ml-payer` to check the sponsor's signature scheme separately. Add `expected-transaction-id` to accept only a particular transaction. A match identifies the historical signer. It cannot establish current authority, payment terms, execution or finality.
+
+## Match a direct SOL transfer to an order
+
+[This payment](fixtures/legacy-transfer.bin) and [this funding transfer](fixtures/legacy-funding.bin) have the same fee payer, signature scheme and size. The first sends 1,000,000 lamports. The second sends 33,160,000 to a different account. Use the approved order to check the sender, recipient and amount even when a fresh blockhash changes the transaction ID.
+
+Run this step in a trusted checkout of this revision. Change only `transaction` to `fixtures/legacy-funding.bin` to reproduce `sol-transfer-mismatch`.
+
+```yaml
+- name: Match the customer's order
+  id: order
+  uses: ./
+  with:
+    transaction: fixtures/legacy-transfer.bin
+    expected-sender: 'BbLE4AXXhS3m8cAfz8jBSZ9KUEVqmpsc1jjm8e27gGT4'
+    expected-recipient: '3uvf4QnWCdpC3oxUykPz5MVAfTK6TkJFDYk6ys1jgJ9J'
+    expected-lamports: '1000000'
+    require-sol-transfer: 'true'
+```
+
+In your workflow, pin a reviewed commit that supports these inputs. The `v1.0.0` release predates them. Keep all three values outside the proposed change. A nonempty value enables the entire check. Set `require-sol-transfer` to `true` so three empty workflow variables fail too.
+
+The sender signs one direct System Program transfer. A separate sponsor can sign first and pay the fee. Use `expected-fee-payer` to identify that sponsor. The only other accounts allowed are the writable recipient and the read-only System Program. Swaps, extra instructions and lookup tables fail this check.
+
+Incomplete inputs return `missing-sol-transfer`. Invalid addresses, identical sender and recipient, or invalid amounts return `invalid-sol-transfer`. Different signed terms or an unsupported transfer layout return `sol-transfer-mismatch`. These failures withhold transaction metrics. The report omits the order values.
+
+Check both `passed` and `sol-transfer-matched`. Matching the signed instruction leaves fees, execution and settlement unchecked. Even a failed payment can carry the right instructions.
 
 ## Pin the exact evidence files
 
@@ -232,6 +258,10 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `require-transaction-id` | `false` | Fail when the expected ID is missing or empty. |
 | `expected-fee-payer` | Empty | Independently trusted base58 address of the candidate fee payer. Must encode 32 bytes and cannot be all zero. |
 | `require-fee-payer` | `false` | Fail when the expected fee payer is missing or empty. |
+| `expected-sender` | Empty | Public base58 address signing the transfer. May differ from the fee payer. Supply all three order values together. |
+| `expected-recipient` | Empty | A different nonzero public base58 address receiving the SOL. |
+| `expected-lamports` | Empty | Positive decimal u64 string without leading zeros. Excludes fees. |
+| `require-sol-transfer` | `false` | Fail if any order value is empty, including when all three are missing. |
 | `record` | Empty | Optional JSON result to match against independently supplied signed binary bytes. |
 | `signer-plan` | Empty | Optional list of candidate signer schemes in signed order, payer first. Adds a separate v2 estimate. |
 | `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
@@ -272,6 +302,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | `transaction-id-matched` | True only for a matching expected ID. Omitted when no ID was supplied or metrics are withheld. Other policies can still fail. |
 | `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
 | `fee-payer-matched` | True when the first signer matched the expected address. Omitted without a pin or when metrics are withheld. Other checks can still fail. |
+| `sol-transfer-matched` | True when the signed candidate matched the expected direct SOL transfer. Omitted when disabled or when metrics are withheld. Other checks can still fail. |
 | `fee-payer-scheme`, `ml-dsa-44`, `ed25519` | Current payer scheme and signer counts by scheme. |
 | `wire-bytes`, `projected-bytes`, `remaining-bytes` | Actual size, estimate and remaining space. Negative space means over budget. Unavailable projections leave the last two fields empty. |
 | `balance-replay-verified` | Whether supported balance changes were recomputed from a supplied record. |
@@ -299,7 +330,7 @@ When `require-baseline-pin` is true and the checksum is absent or empty, the onl
 
 - [Qavvi Capsules 0.30.1](https://www.npmjs.com/package/@qavvi/capsules/v/0.30.1) models 3,734 bytes per ML-DSA-44 signer with the SDK's v2 layout. Unresolved v0 address lookup tables and layouts beyond supported account or instruction limits fail the projection. A passing size estimate cannot establish program compatibility or network activation.
 - Supplied records are checked for consistency with the signed transaction. Balance replay supports the SDK's Edgenet System transfer and fixed bilateral swap profiles. An offline record cannot authenticate the cluster, establish inclusion or prove finality. See the [SDK methodology](https://github.com/qavvi/qavvi-agent-kit/blob/main/docs/readiness.md).
-- The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies the benchmark fixtures. The legacy binaries contain the signed bytes from slots 845179 and [845210](fixtures/legacy-transfer-845210.bin) in `edgenet-001.json`. These two Ed25519 transfers use the same fee payer and distinct transaction IDs. The JSON fixture preserves the recorded ML-DSA-44 transfer.
+- The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies the benchmark fixtures. The legacy binaries contain the signed bytes from slots [845167](fixtures/legacy-funding.bin) (the funding record), [845179](fixtures/legacy-transfer.bin) and [845210](fixtures/legacy-transfer-845210.bin) in `edgenet-001.json`. All three Ed25519 transfers use the same fee payer and distinct transaction IDs. The JSON fixture preserves the recorded ML-DSA-44 transfer.
 - [The archived transfer at slot 555506](fixtures/edgenet-transfer-555506.json) contains only the `record` field from [Agent Kit's public Edgenet example](https://github.com/qavvi/qavvi-agent-kit/blob/4a30ccf0d91bd8c874d33bf351c2bae576e214ae/examples/solana/edgenet-ml-dsa-transfer.json).
 - The mixed binary is the original transaction from the [Solana Kit interoperability fixture](https://github.com/qavvi/qavvi-agent-kit/blob/ee1ae506a41c9ffff3e4cf4e166ed47338435775/tests/interop/solana-kit/fixtures/mixed.json). Its signatures verify offline. This synthetic example has no execution or settlement evidence.
 
