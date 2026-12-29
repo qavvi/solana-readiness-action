@@ -21,3 +21,11 @@ export function matchesSolTransfer(tx, { sender, recipient, lamports }) {
   expected.writeBigUInt64LE(BigInt(lamports), 4);
   return ix.dataBase64 === expected.toString("base64");
 }
+
+export function matchedSolSenderScheme(tx, terms) {
+  if (!matchesSolTransfer(tx, terms)) return;
+  // Only the matched instruction binds the source to a verified signer.
+  // A sponsor can be the first signer and use a different scheme.
+  const [source] = tx.instructions[0].accountIndices;
+  return tx.signers[source].scheme;
+}

@@ -78,6 +78,9 @@ inputs:
   require-ml-payer:
     description: Require an ML-DSA-44 fee payer while allowing other signers to use Ed25519.
     default: 'false'
+  require-ml-sender:
+    description: Require the sender of a matching direct SOL transfer to sign with ML-DSA-44. Requires expected-sender, expected-recipient and expected-lamports.
+    default: 'false'
   require-replay:
     description: Require a matching snapshot with locally verified balance changes.
     default: 'false'
@@ -101,6 +104,8 @@ outputs:
     description: True when the verified first signer matched the expected fee payer. Omitted without a pin or when metrics are withheld.
   sol-transfer-matched:
     description: True when the signed candidate matched the expected direct SOL transfer. Omitted without a check or when metrics are withheld. Does not prove execution.
+  sol-sender-scheme:
+    description: Verified signature scheme of the matched SOL sender. Omitted without an order match or when metrics are withheld. Check passed separately.
   fee-within-limit:
     description: Whether the replayed direct SOL transfer's reported fee fits the ceiling. Omitted without a limit or a successful replay. Check passed separately.
   fee-payer-scheme:

@@ -42,6 +42,7 @@ jobs:
           max-growth: '0'
           min-free: '4294'
           require-ml: 'true'
+          require-ml-sender: 'true'
           require-replay: 'true'
       - name: Assert action outputs
         if: >-
@@ -51,6 +52,7 @@ jobs:
           steps.review.outputs.transaction-id-matched != 'true' ||
           steps.review.outputs.fee-payer-matched != 'true' ||
           steps.review.outputs.sol-transfer-matched != 'true' ||
+          steps.review.outputs.sol-sender-scheme != 'ML-DSA-44' ||
           steps.review.outputs.balance-replay-verified != 'true' ||
           steps.review.outputs.fee-within-limit != 'true' ||
           steps.review.outputs.remaining-bytes != '4294' ||
@@ -77,6 +79,8 @@ jobs:
           steps.mixed.outputs.passed != 'true' ||
           steps.mixed.outputs.fee-payer-matched != '' ||
           steps.mixed.outputs.sol-transfer-matched != 'true' ||
+          steps.mixed.outputs.fee-payer-scheme != 'ML-DSA-44' ||
+          steps.mixed.outputs.sol-sender-scheme != 'Ed25519' ||
           steps.mixed.outputs.fee-within-limit != '' ||
           steps.mixed.outputs.signatures-verified != 'true' ||
           steps.mixed.outputs.wire-bytes != '3995' ||
@@ -101,6 +105,7 @@ jobs:
       - name: Check protected positions and projected growth
         if: >-
           steps.retain.outputs.passed != 'true' ||
+          steps.retain.outputs.sol-sender-scheme != '' ||
           steps.retain.outputs.baseline-pinned != 'true' ||
           steps.retain.outputs.baseline-ml-positions != '1' ||
           steps.retain.outputs.lost-ml-positions != '0' ||

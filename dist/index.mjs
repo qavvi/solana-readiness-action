@@ -5347,6 +5347,11 @@ function matchesSolTransfer(tx, { sender, recipient, lamports }) {
   expected.writeBigUInt64LE(BigInt(lamports), 4);
   return ix.dataBase64 === expected.toString("base64");
 }
+function matchedSolSenderScheme(tx, terms) {
+  if (!matchesSolTransfer(tx, terms)) return;
+  const [source] = tx.instructions[0].accountIndices;
+  return tx.signers[source].scheme;
+}
 
 // node_modules/@qavvi/capsules/examples/solana/benchmark-stats.mjs
 var elapsed = ["acceptMs", "processedMs", "confirmedMs", "finalizedMs"];
@@ -5416,7 +5421,8 @@ var descriptions = {
   "over-limit": "The projected transaction exceeds the v2 size limit.",
   "insufficient-room": "The projected size leaves less space than min-free requires.",
   "ed25519-present": "At least one signer still uses Ed25519.",
-  "payer-not-ml": "The fee payer must use ML-DSA-44."
+  "payer-not-ml": "The fee payer must use ML-DSA-44.",
+  "sender-not-ml": "The SOL sender must use ML-DSA-44."
 };
 function flag(name) {
   const value = process.env["INPUT_" + name] ?? "false";
@@ -5435,8 +5441,8 @@ function validAddress(value) {
 function positiveU64(value) {
   return /^[1-9][0-9]{0,19}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn;
 }
-function transferPolicy(hasFeeLimit) {
-  const required = flag("REQUIRE-SOL-TRANSFER") || hasFeeLimit;
+function transferPolicy(needsOrder) {
+  const required = flag("REQUIRE-SOL-TRANSFER") || needsOrder;
   const sender = process.env["INPUT_EXPECTED-SENDER"];
   const recipient = process.env["INPUT_EXPECTED-RECIPIENT"];
   const lamports = process.env["INPUT_EXPECTED-LAMPORTS"];
@@ -5543,6 +5549,7 @@ function evaluate() {
     const policy = comparisonPolicy(baselinePin);
     const requireMlDsa44 = flag("REQUIRE-ML");
     const requirePayer = flag("REQUIRE-ML-PAYER");
+    const requireSender = flag("REQUIRE-ML-SENDER");
     const feeLimit = process.env["INPUT_MAX-FEE-LAMPORTS"];
     if (flag("REQUIRE-FEE-LIMIT") && !feeLimit) return { issues: ["missing-fee-limit"] };
     if (feeLimit && !positiveU64(feeLimit)) return { issues: ["invalid-fee-limit"] };
@@ -5553,7 +5560,7 @@ function evaluate() {
     const expectedPayer = process.env["INPUT_EXPECTED-FEE-PAYER"];
     if ((flag("REQUIRE-FEE-PAYER") || feeLimit) && !expectedPayer) return { issues: ["missing-fee-payer"] };
     if (expectedPayer && !validAddress(expectedPayer)) return { issues: ["invalid-fee-payer"] };
-    const { terms, issue } = transferPolicy(Boolean(feeLimit));
+    const { terms, issue } = transferPolicy(requireSender || Boolean(feeLimit));
     if (issue) return { issues: [issue] };
     const record = process.env.INPUT_RECORD;
     const pins = evidencePins(record);
@@ -5574,10 +5581,12 @@ function evaluate() {
       return { issues: ["transaction-id-mismatch"] };
     if (expectedPayer && tx.feePayer !== expectedPayer)
       return { issues: ["fee-payer-mismatch"] };
-    if (terms && !matchesSolTransfer(tx, terms))
+    const senderScheme = terms && matchedSolSenderScheme(tx, terms);
+    if (terms && !senderScheme)
       return { issues: ["sol-transfer-mismatch"] };
-    if (requirePayer && tx.feePayerScheme !== "ML-DSA-44" && !requireMlDsa44) {
-      issues.push("payer-not-ml");
+    if (!requireMlDsa44) {
+      if (requirePayer && tx.feePayerScheme !== "ML-DSA-44") issues.push("payer-not-ml");
+      if (requireSender && senderScheme !== "ML-DSA-44") issues.push("sender-not-ml");
     }
     stage = "invalid-record";
     const replay2 = snapshot === void 0 ? null : checkSnapshot(wire, snapshot);
@@ -5604,7 +5613,10 @@ function evaluate() {
     if (pins.recordPin) metrics["record-pinned"] = true;
     if (expectedId) metrics["transaction-id-matched"] = true;
     if (expectedPayer) metrics["fee-payer-matched"] = true;
-    if (terms) metrics["sol-transfer-matched"] = true;
+    if (senderScheme) {
+      metrics["sol-transfer-matched"] = true;
+      metrics["sol-sender-scheme"] = senderScheme;
+    }
     if (feeWithinLimit !== void 0) metrics["fee-within-limit"] = feeWithinLimit;
     const plan = process.env["INPUT_SIGNER-PLAN"];
     if (plan) {
@@ -5623,6 +5635,7 @@ function evaluate() {
       maxGrowth: policy?.maxGrowth,
       requireMlDsa44,
       requirePayer,
+      requireSender,
       requireReplay
     };
   } catch (error) {
@@ -5634,13 +5647,19 @@ function evaluate() {
 function displayBytes(bytes) {
   return bytes === "" ? "Unavailable" : bytes;
 }
-function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, requirePayer, requireReplay }) {
+function signerRequirement(all, payer, sender) {
+  if (all) return "All signers";
+  if (payer && sender) return "Fee payer and SOL sender";
+  if (sender) return "SOL sender only";
+  return payer ? "Fee payer only" : "No";
+}
+function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, requirePayer, requireSender, requireReplay }) {
   const passed = issues.length === 0;
   const outputs = { passed, issues: issues.join(","), ...metrics };
   const rows = ["## Solana readiness " + (passed ? "passed" : "failed"), ""];
   if (metrics) {
     const m = metrics;
-    const mlRequired = requireMlDsa44 ? "All signers" : requirePayer ? "Fee payer only" : "No";
+    const mlRequired = signerRequirement(requireMlDsa44, requirePayer, requireSender);
     const replay2 = m["balance-replay-verified"] ? "Verified" : hasRecord ? "Unavailable" : "No snapshot";
     rows.push(
       "| Check | Result |",
@@ -5651,7 +5670,10 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       ...m["transaction-id-matched"] ? ["| Expected transaction ID | Matched |"] : [],
       "| Fee payer | " + m["fee-payer-scheme"] + " |",
       ...m["fee-payer-matched"] ? ["| Expected fee payer | Matched |"] : [],
-      ...m["sol-transfer-matched"] ? ["| Expected SOL transfer | Matched |"] : [],
+      ...m["sol-transfer-matched"] ? [
+        "| Expected SOL transfer | Matched |",
+        "| SOL sender | " + m["sol-sender-scheme"] + " |"
+      ] : [],
       "| Verified signatures | " + m["ml-dsa-44"] + " ML-DSA-44, " + m.ed25519 + " Ed25519 |",
       "| ML-DSA-44 required | " + mlRequired + " |",
       "| Projected v2 bytes | " + displayBytes(m["projected-bytes"]) + " |",

@@ -8,7 +8,7 @@ A [recorded Ed25519 transfer](fixtures/legacy-transfer.bin) uses 215 bytes today
 
 To catch changes before they use up the remaining space, [compare two signed transactions](#limit-growth-against-a-reviewed-transaction) and set a maximum increase in projected bytes.
 
-To check the sender, recipient and amount, [match a direct SOL transfer to an order](#match-a-direct-sol-transfer-to-an-order). To verify the account paying for each transaction, [check the sponsor address](#keep-a-sponsor-across-different-transactions). If a fee payer and a sender migrate at different times, [estimate a mixed signer layout](#plan-a-migration-in-stages) alongside the full migration check.
+To check the sender, recipient and amount, [match a direct SOL transfer to an order](#match-a-direct-sol-transfer-to-an-order). For sponsored payments, you can [check the sponsor address](#keep-a-sponsor-across-different-transactions) and [verify the sender's signature scheme separately](#check-the-sol-sender-separately).
 
 To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
 
@@ -241,7 +241,7 @@ These fixtures illustrate signature layouts only. Choose transactions with stabl
 
 ## Plan a migration in stages
 
-The [synthetic transfer](fixtures/mixed-transfer.bin) has an ML-DSA-44 fee payer and an Ed25519 sender. Their signed v2 transaction uses 3,995 bytes. Moving the sender to ML-DSA-44 would consume another 3,669 bytes, leaving 528. To reproduce both numbers, run this step in a checkout of this repository. In another repository, pin a reviewed action commit that includes `signer-plan` and copy the fixture. The original `v1.0.0` tag predates this input.
+The [synthetic transfer](fixtures/mixed-transfer.bin) has an ML-DSA-44 fee payer and an Ed25519 sender. Their signed v2 transaction uses 3,995 bytes. Moving the sender to ML-DSA-44 would consume another 3,669 bytes, leaving 528. To reproduce both numbers, run this step in a trusted checkout of this revision. In another repository, pin a reviewed action commit that includes the sender check and copy the fixture. The original `v1.0.0` tag predates these inputs.
 
 ```yaml
 - name: Estimate the signed mixed transfer before full migration
@@ -249,6 +249,10 @@ The [synthetic transfer](fixtures/mixed-transfer.bin) has an ML-DSA-44 fee payer
   uses: ./
   with:
     transaction: fixtures/mixed-transfer.bin
+    expected-sender: 'Bow1CGKGDB9mNxeWdw85E2aCthQ1oZX4oFEe7fYT17ew'
+    expected-recipient: '79cu2QNvp92chEmBhBgcUfERDT9KHnUcr8eiJb5WzKML'
+    expected-lamports: '1'
+    require-sol-transfer: 'true'
     signer-plan: 'ML-DSA-44,Ed25519'
     require-ml-payer: 'true'
     min-free: '528'
@@ -262,6 +266,14 @@ The [synthetic transfer](fixtures/mixed-transfer.bin) has an ML-DSA-44 fee payer
 List one scheme per required signature in signed order, starting with the fee payer. Use exactly `Ed25519` or `ML-DSA-44`, separated by commas without spaces. An Ed25519 signer can stay or upgrade. An ML-DSA-44 signer must stay in that slot. Wrong counts, unknown schemes and downgrades return `invalid-signer-plan`. For legacy and v0, the action first estimates the v2 message length. Unresolved lookup tables leave size estimates unavailable.
 
 Use `plan-fits` to check the proposed layout against 8,192 bytes. Use `passed` for the release decision. The plan cannot satisfy a signature requirement, change the baseline or weaken the all-ML size and growth checks. For example, changing `min-free` above to `529` fails with `insufficient-room` even though the mixed plan fits. The estimate creates no transaction and says nothing about whether a program accepts the migrated accounts.
+
+### Check the SOL sender separately
+
+The example above passes the fee payer check. Its `fee-payer-scheme` is `ML-DSA-44`, while `sol-sender-scheme` is `Ed25519`. A sponsor can upgrade before the wallet sending the SOL.
+
+Add `require-ml-sender: 'true'` under `with` to reproduce `sender-not-ml`. Even a plan of `'ML-DSA-44,ML-DSA-44'` still fails. For a passing example, add the same requirement to the [archived Edgenet fee check](#limit-the-reported-sol-fee). There the sender pays its own fee and signs with ML-DSA-44.
+
+The sender check requires all three [approved order values](#match-a-direct-sol-transfer-to-an-order), even when `require-sol-transfer` is false. The action identifies the source of the signed transfer only after the order matches. Use `require-ml-payer` separately to require the sponsor to migrate too. Check `passed` before accepting a result. A sender signature alone cannot prove execution or settlement.
 
 ## Tighten the policy as you migrate
 
@@ -300,6 +312,7 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `max-growth` | Empty | Largest allowed increase in projected bytes, from 0 to 8192 inclusive. Requires `baseline`. |
 | `min-free` | `0` | Minimum free bytes after projection. Accepts integers from 0 to 8192 inclusive. |
 | `require-ml-payer` | `false` | Require an ML-DSA-44 fee payer. Other signers may use Ed25519. |
+| `require-ml-sender` | `false` | Require an ML-DSA-44 signature from the sender of the approved direct SOL transfer. Requires all three order inputs. |
 | `require-ml` | `false` | Require ML-DSA-44 for all current signers, including the payer. |
 | `require-replay` | `false` | Require a matching record with a supported local balance calculation. A fee ceiling always requires replay. |
 
@@ -320,7 +333,7 @@ Malformed candidate JSON returns `invalid-input`. Conflicting candidate identifi
 
 The job summary shows which checks you required alongside the observed signatures, balance replay and size estimates. Two runs can verify the same transfer but enforce different policies. For example, a successful balance replay can appear even when your workflow allows a missing snapshot.
 
-In this revision, `ML-DSA-44 required` shows `No`, `Fee payer only` or `All signers`. Requiring all signers takes precedence when both signer flags are enabled. `Balance replay required` shows `Yes` or `No`. These rows describe the signed transaction's policy, independent of any migration plan. They appear whenever the action can report transaction metrics, including when a policy check fails. The original `v1.0.0` tag predates these rows.
+`ML-DSA-44 required` shows `No`, `Fee payer only`, `SOL sender only`, `Fee payer and SOL sender` or `All signers`. Requiring all signers takes precedence over either role for signature checks. The sender requirement still enforces the order match. `Balance replay required` shows `Yes` or `No`. These rows describe the signed transaction's policy, independent of any migration plan. They appear whenever the action can report transaction metrics, including when a policy check fails. The original `v1.0.0` tag predates these rows.
 
 The action exits with a failure on any issue and writes these step outputs.
 
@@ -332,6 +345,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
 | `fee-payer-matched` | True when the first signer matched the expected address. Omitted without a pin or when metrics are withheld. Other checks can still fail. |
 | `sol-transfer-matched` | True when the signed candidate matched the expected direct SOL transfer. Omitted when disabled or when metrics are withheld. Other checks can still fail. |
+| `sol-sender-scheme` | Verified scheme of the matched SOL sender, `Ed25519` or `ML-DSA-44`. Omitted without an order match or when metrics are withheld. |
 | `fee-within-limit` | True at or below the ceiling, false above it. Omitted without a ceiling, without successful direct transfer replay or when metrics are withheld. Check `passed` separately. |
 | `fee-payer-scheme`, `ml-dsa-44`, `ed25519` | Current payer scheme and signer counts by scheme. |
 | `wire-bytes`, `projected-bytes`, `remaining-bytes` | Actual size, estimate and remaining space. Negative space means over budget. Unavailable projections leave the last two fields empty. |
@@ -352,7 +366,7 @@ Comparisons add the following outputs. With either projection unavailable, both 
 
 Incomplete, misplaced or malformed candidate checksums return `invalid-evidence-pins`. A change to the transaction file returns `transaction-checksum-mismatch`. A change to a separate record returns `record-checksum-mismatch`. These failures emit only `passed=false` and the fixed issue code.
 
-An invalid signature fails with `invalid-transaction`. Other input errors use `invalid-input`, `invalid-policy` or `invalid-record`. Size failures use `projection-unavailable`, `over-limit` or `insufficient-room`. Signer policies use `payer-not-ml` or `ed25519-present`. A failed transaction in the snapshot always fails with `execution-failed`. Required replay without a supported snapshot fails with `replay-unavailable`.
+An invalid signature fails with `invalid-transaction`. Other input errors use `invalid-input`, `invalid-policy` or `invalid-record`. Size failures use `projection-unavailable`, `over-limit` or `insufficient-room`. Role checks can report `payer-not-ml`, `sender-not-ml` or both. With `require-ml`, a single `ed25519-present` covers all signers. A failed transaction in the snapshot always fails with `execution-failed`. Required replay without a supported snapshot fails with `replay-unavailable`.
 
 When `require-baseline-pin` is true and the checksum is absent or empty, the only outputs are `passed=false` and `issues=missing-baseline-pin`. Other incomplete comparison settings and malformed checksums use `invalid-policy`. An unsafe baseline path, mismatched checksum, bad signature or inconsistent baseline record returns only `passed=false` and `issues=invalid-baseline`. Other comparison failures use `baseline-execution-failed`, `baseline-projection-unavailable`, `ml-position-regression` or `growth-exceeded` and retain the available metrics.
 

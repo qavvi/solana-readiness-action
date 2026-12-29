@@ -682,7 +682,7 @@ function rejectTransfer(t, inputs, issues, files = {}) {
   assert.deepEqual(check(t, inputs, issues, files), { passed: "false", issues });
 }
 
-test("SOL transfer pins add only a match flag and preserve independent policy failures", t => {
+test("SOL transfer pins report the verified sender scheme and preserve independent policy failures", t => {
   const empty = { "expected-sender": "", "expected-recipient": "", "expected-lamports": "" };
   assert.deepEqual(check(t, { ...empty, "require-sol-transfer": "false" }), check(t));
   const files = { "record.json": archive };
@@ -697,7 +697,9 @@ test("SOL transfer pins add only a match flag and preserve independent policy fa
   ]) {
     const original = check(t, policy, issues, files);
     const matched = check(t, { ...policy, ...pins }, issues, files, ["| Expected SOL transfer | Matched |"]);
-    assert.deepEqual(matched, { ...original, "sol-transfer-matched": "true" });
+    // These fixtures each have exactly one signer.
+    assert.deepEqual(matched, { ...original, "sol-transfer-matched": "true",
+      "sol-sender-scheme": original["fee-payer-scheme"] });
   }
 });
 
@@ -782,6 +784,71 @@ test("SOL transfer pins distinguish a sponsored sender from the fee payer", t =>
   rejectTransfer(t, { ...inputs, "expected-sender": inputs["expected-fee-payer"] }, "sol-transfer-mismatch", positions);
 });
 
+test("a migrated sponsor and an all-ML plan cannot satisfy a SOL sender requirement", t => {
+  const policy = { ...staged, ...sponsoredOrder };
+  const out = check(t, policy, "", positions,
+    ["| SOL sender | Ed25519 |", "| ML-DSA-44 required | Fee payer only |"]);
+  assert.equal(out["fee-payer-scheme"], "ML-DSA-44");
+  assert.equal(out["sol-sender-scheme"], "Ed25519");
+  assert.equal(out["plan-ml-dsa-44"], "2");
+  const strict = { ...policy, "require-ml-sender": "true" };
+  const failed = check(t, strict, "sender-not-ml", positions,
+    ["| SOL sender | Ed25519 |", "| ML-DSA-44 required | Fee payer and SOL sender |"]);
+  assert.deepEqual(failed, { ...out, passed: "false", issues: "sender-not-ml" });
+  check(t, { ...strict, "require-ml": "true" }, "ed25519-present", positions,
+    ["| ML-DSA-44 required | All signers |"]);
+  check(t, { ...strict, ...retention, "require-replay": "true" },
+    "sender-not-ml,replay-unavailable,ml-position-regression", positions);
+});
+
+test("SOL sender policy checks a self-funded transfer independently of replay and fees", t => {
+  const policy = { ...transfer, "require-ml-sender": "true" };
+  const verified = check(t, policy, "", {}, [
+    "| SOL sender | ML-DSA-44 |", "| ML-DSA-44 required | SOL sender only |",
+  ]);
+  assert.equal(verified["sol-sender-scheme"], "ML-DSA-44");
+  const raw = check(t, { ...policy, transaction: "signed.bin" });
+  assert.equal(raw["sol-sender-scheme"], "ML-DSA-44");
+  assert.equal(raw["balance-replay-verified"], "false");
+  const expensive = check(t, { ...policy, ...sponsor, "max-fee-lamports": "4999" }, "fee-limit-exceeded");
+  assert.equal(expensive["sol-sender-scheme"], "ML-DSA-44");
+  assert.equal(expensive["fee-within-limit"], "false");
+});
+
+test("a self-funded Ed25519 transfer can fail both role checks on the same signature", t => {
+  const inputs = { transaction: "legacy.bin", "require-ml-sender": "true", "signer-plan": "ML-DSA-44",
+    "expected-sender": "BbLE4AXXhS3m8cAfz8jBSZ9KUEVqmpsc1jjm8e27gGT4",
+    "expected-recipient": "3uvf4QnWCdpC3oxUykPz5MVAfTK6TkJFDYk6ys1jgJ9J", "expected-lamports": "1000000" };
+  const out = check(t, inputs, "sender-not-ml");
+  assert.equal(out["sol-sender-scheme"], "Ed25519");
+  assert.equal(out["fee-payer-scheme"], "Ed25519");
+  assert.equal(out["plan-fee-payer-scheme"], "ML-DSA-44");
+  const both = { ...inputs, "require-ml-payer": "true" };
+  check(t, both, "payer-not-ml,sender-not-ml");
+  check(t, { ...both, "require-ml": "true" }, "ed25519-present");
+});
+
+test("SOL sender policy requires a complete order and a supported verified transfer", t => {
+  const required = { "require-ml-sender": "true", "require-sol-transfer": "false" };
+  const absent = { ...required, transaction: "missing.bin" };
+  rejectTransfer(t, absent, "missing-sol-transfer");
+  rejectTransfer(t, { ...absent, "require-ml": "true" }, "missing-sol-transfer");
+  for (const key of Object.keys(transfer))
+    rejectTransfer(t, { ...absent, ...transfer, [key]: "" }, "missing-sol-transfer");
+  for (const value of ["", "True", "1", "private-canary"])
+    rejectTransfer(t, { ...absent, ...transfer, "require-ml": "true", "require-ml-sender": value }, "invalid-policy");
+  rejectTransfer(t, { ...absent, ...transfer, "require-sol-transfer": "1" }, "invalid-policy");
+  rejectTransfer(t, { ...required, ...transfer, "expected-lamports": "2" }, "sol-transfer-mismatch");
+  rejectTransfer(t, { ...required, ...transfer, transaction: "pair.bin" }, "sol-transfer-mismatch", positions);
+  const altered = Buffer.from(mixed);
+  altered[altered.length - 1] ^= 1;
+  rejectTransfer(t, { ...required, ...sponsoredOrder }, "invalid-transaction", { "mixed.bin": altered });
+  const unpinned = { transaction: "mixed.bin", "require-ml-payer": "true" };
+  const original = check(t, unpinned, "", positions);
+  assert.equal(original["sol-sender-scheme"], undefined);
+  assert.deepEqual(check(t, { ...unpinned, "require-ml-sender": "false" }, "", positions), original);
+});
+
 const feePolicy = { ...transfer, "expected-fee-payer": reviewedPayer, "max-fee-lamports": "5000" };
 
 test("fee ceiling admits the exact reported fee without revealing amounts", t => {
@@ -843,6 +910,7 @@ test("fee ceiling checks the sponsor separately from the sender on a pinned reco
   // Synthetic balances over an existing signed mixed-signer transaction.
   const record = {
     version: 2, slot: 1, transaction: [mixed.toString("base64"), "base64"],
+    senderScheme: "ML-DSA-44", // An unsigned label cannot change the verified signer.
     meta: { fee: 10000, err: null, preBalances: [20000, 5, 0, 1], postBalances: [10000, 4, 1, 1] },
   };
   const files = { ...positions, "sponsored.json": JSON.stringify(record) };
@@ -852,6 +920,10 @@ test("fee ceiling checks the sponsor separately from the sender on a pinned reco
   const out = check(t, inputs, "", files);
   assert.equal(out["fee-within-limit"], "true");
   assert.equal(out["record-pinned"], "true");
+  const strict = check(t, { ...inputs, "require-ml-sender": "true" }, "sender-not-ml", files);
+  assert.equal(strict["sol-sender-scheme"], "Ed25519");
+  assert.equal(strict["balance-replay-verified"], "true");
+  assert.equal(strict["fee-within-limit"], "true");
   assert.equal(check(t, { ...inputs, "max-fee-lamports": "9999" }, "fee-limit-exceeded", files)
     ["fee-within-limit"], "false");
   record.meta.postBalances = [10001, 3, 1, 1];
