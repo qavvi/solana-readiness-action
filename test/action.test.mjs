@@ -43,6 +43,7 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
     // Short amounts can also occur in the public signer counts and sizes.
     if (inputs[key]?.length >= 6) privateText.push(inputs[key]);
   }
+  if (inputs["max-fee-lamports"]?.length >= 4) privateText.push(inputs["max-fee-lamports"]);
   for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256"]) {
     if (inputs[key]) privateText.push(inputs[key]);
   }
@@ -767,16 +768,96 @@ test("SOL transfer terms distinguish equal-size payments with the same verified 
     "sol-transfer-mismatch", files);
 });
 
+const sponsoredOrder = {
+  transaction: "mixed.bin", "expected-fee-payer": "ANs5WiVVQwFjf89gEkMyDbSHCfKm2UznpRjMCkhfaRGz",
+  "expected-sender": "Bow1CGKGDB9mNxeWdw85E2aCthQ1oZX4oFEe7fYT17ew",
+  "expected-recipient": "79cu2QNvp92chEmBhBgcUfERDT9KHnUcr8eiJb5WzKML", "expected-lamports": "1",
+};
+
 test("SOL transfer pins distinguish a sponsored sender from the fee payer", t => {
-  const inputs = {
-    transaction: "mixed.bin", "expected-fee-payer": "ANs5WiVVQwFjf89gEkMyDbSHCfKm2UznpRjMCkhfaRGz",
-    "expected-sender": "Bow1CGKGDB9mNxeWdw85E2aCthQ1oZX4oFEe7fYT17ew",
-    "expected-recipient": "79cu2QNvp92chEmBhBgcUfERDT9KHnUcr8eiJb5WzKML", "expected-lamports": "1",
-  };
+  const inputs = sponsoredOrder;
   const out = check(t, inputs, "", positions);
   assert.equal(out["sol-transfer-matched"], "true");
   assert.equal(out["fee-payer-matched"], "true");
   rejectTransfer(t, { ...inputs, "expected-sender": inputs["expected-fee-payer"] }, "sol-transfer-mismatch", positions);
+});
+
+const feePolicy = { ...transfer, "expected-fee-payer": reviewedPayer, "max-fee-lamports": "5000" };
+
+test("fee ceiling admits the exact reported fee without revealing amounts", t => {
+  const order = { ...sponsor, ...transfer };
+  const before = check(t, order);
+  assert.equal(before["fee-within-limit"], undefined);
+  assert.deepEqual(check(t, { ...order, "max-fee-lamports": "", "require-fee-limit": "false" }), before);
+  for (const value of ["5000", "5001", "18446744073709551615"]) {
+    const out = check(t, { ...feePolicy, "max-fee-lamports": value }, "", {},
+      ["| Reported SOL fee | Within limit |", "| Balance replay required | Yes |"]);
+    assert.deepEqual(out, { ...before, "fee-within-limit": "true" });
+  }
+  const above = check(t, { ...feePolicy, "max-fee-lamports": "4999", "require-fee-limit": "false" },
+    "fee-limit-exceeded", {}, ["| Reported SOL fee | Over limit |"]);
+  assert.equal(above["fee-within-limit"], "false");
+  assert.equal(above["balance-replay-verified"], "true");
+  assert.equal(above["sol-transfer-matched"], "true");
+  const unrelated = check(t, { ...feePolicy, "min-free": "4295" }, "insufficient-room");
+  assert.equal(unrelated["fee-within-limit"], "true");
+});
+
+test("fee ceiling requires a canonical positive u64 and all four pins before file access", t => {
+  const absent = { transaction: "missing.bin", "require-fee-limit": "true" };
+  rejectTransfer(t, absent, "missing-fee-limit");
+  rejectTransfer(t, { ...absent, "max-fee-lamports": "" }, "missing-fee-limit");
+  for (const value of ["0", "01", " 5000", "5000\n", "5e3", "+1", "-1", "1.5",
+    "18446744073709551616", "1".repeat(60), "private-canary"])
+    rejectTransfer(t, { ...absent, ...feePolicy, "max-fee-lamports": value }, "invalid-fee-limit");
+  for (const key of ["require-fee-limit", "require-sol-transfer", "require-fee-payer", "require-replay"])
+    rejectTransfer(t, { ...absent, ...feePolicy, [key]: "yes" }, "invalid-policy");
+  rejectTransfer(t, { ...absent, ...feePolicy, "expected-fee-payer": "" }, "missing-fee-payer");
+  rejectTransfer(t, { ...absent, ...sponsor, "max-fee-lamports": "5000" }, "missing-sol-transfer");
+  for (const key of Object.keys(transfer))
+    rejectTransfer(t, { ...absent, ...feePolicy, [key]: "" }, "missing-sol-transfer");
+  rejectTransfer(t, { ...feePolicy, "expected-fee-payer": secondPayer }, "fee-payer-mismatch");
+  rejectTransfer(t, { ...feePolicy, "expected-lamports": "1000001" }, "sol-transfer-mismatch");
+});
+
+test("fee ceiling requires successful candidate replay even with a valid baseline", t => {
+  const missing = check(t, { ...feePolicy, transaction: "signed.bin", baseline: "record.json",
+    "max-growth": "0", "require-replay": "false" }, "replay-unavailable", {},
+    ["| Balance replay required | Yes |"]);
+  assert.equal(missing["fee-within-limit"], undefined);
+  const failed = structuredClone(snapshot);
+  failed.meta.err = "InsufficientFundsForFee";
+  failed.meta.status = { Err: failed.meta.err };
+  failed.meta.postBalances = [...failed.meta.preBalances];
+  failed.meta.postBalances[0] -= failed.meta.fee;
+  failed.feeWithinLimit = true;
+  const bad = check(t, feePolicy, "execution-failed", { "record.json": JSON.stringify(failed) });
+  assert.equal(bad["fee-within-limit"], undefined);
+  const edited = structuredClone(snapshot);
+  edited.meta.fee--;
+  edited.meta.postBalances[0]++;
+  rejectTransfer(t, feePolicy, "invalid-record", { "record.json": JSON.stringify(edited) });
+});
+
+test("fee ceiling checks the sponsor separately from the sender on a pinned record", t => {
+  // Synthetic balances over an existing signed mixed-signer transaction.
+  const record = {
+    version: 2, slot: 1, transaction: [mixed.toString("base64"), "base64"],
+    meta: { fee: 10000, err: null, preBalances: [20000, 5, 0, 1], postBalances: [10000, 4, 1, 1] },
+  };
+  const files = { ...positions, "sponsored.json": JSON.stringify(record) };
+  const inputs = { ...sponsoredOrder, record: "sponsored.json", "require-fee-limit": "true",
+    "max-fee-lamports": "10000", "transaction-sha256": digest(mixed),
+    "record-sha256": digest(files["sponsored.json"]) };
+  const out = check(t, inputs, "", files);
+  assert.equal(out["fee-within-limit"], "true");
+  assert.equal(out["record-pinned"], "true");
+  assert.equal(check(t, { ...inputs, "max-fee-lamports": "9999" }, "fee-limit-exceeded", files)
+    ["fee-within-limit"], "false");
+  record.meta.postBalances = [10001, 3, 1, 1];
+  files["sponsored.json"] = JSON.stringify(record);
+  rejectTransfer(t, inputs, "record-checksum-mismatch", files);
+  rejectTransfer(t, { ...inputs, "record-sha256": digest(files["sponsored.json"]) }, "invalid-record", files);
 });
 
 test("SOL transfer pins reject a matching payment leg inside a replayable swap", t => {

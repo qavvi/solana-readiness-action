@@ -19,6 +19,9 @@ const descriptions = {
   "missing-sol-transfer": "Set expected-sender, expected-recipient and expected-lamports together from the approved order.",
   "invalid-sol-transfer": "Use distinct nonzero Solana addresses and a positive decimal u64 amount in lamports without leading zeros.",
   "sol-transfer-mismatch": "The signed candidate must contain only the expected direct SOL transfer. Check the accounts, amount and instructions.",
+  "missing-fee-limit": "Set max-fee-lamports when require-fee-limit is true.",
+  "invalid-fee-limit": "Supply a positive decimal u64 fee limit in lamports without leading zeros.",
+  "fee-limit-exceeded": "The reported fee for the reviewed SOL transfer exceeds the approved limit.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
   "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
@@ -56,15 +59,19 @@ function validAddress(value) {
   return bytes?.length === 32 && bytes.some(b => b !== 0) && bs58.encode(bytes) === value;
 }
 
-function transferPolicy() {
-  const required = flag("REQUIRE-SOL-TRANSFER");
+function positiveU64(value) {
+  return /^[1-9][0-9]{0,19}$/.test(value) && BigInt(value) <= 0xffff_ffff_ffff_ffffn;
+}
+
+function transferPolicy(hasFeeLimit) {
+  const required = flag("REQUIRE-SOL-TRANSFER") || hasFeeLimit;
   const sender = process.env["INPUT_EXPECTED-SENDER"];
   const recipient = process.env["INPUT_EXPECTED-RECIPIENT"];
   const lamports = process.env["INPUT_EXPECTED-LAMPORTS"];
   if (!required && !sender && !recipient && !lamports) return {};
   if (!sender || !recipient || !lamports) return { issue: "missing-sol-transfer" };
   if (!validAddress(sender) || !validAddress(recipient) || sender === recipient ||
-      !/^[1-9][0-9]{0,19}$/.test(lamports) || BigInt(lamports) > 0xffff_ffff_ffff_ffffn)
+      !positiveU64(lamports))
     return { issue: "invalid-sol-transfer" };
   return { terms: { sender, recipient, lamports } };
 }
@@ -178,15 +185,18 @@ function evaluate() {
     const policy = comparisonPolicy(baselinePin);
     const requireMlDsa44 = flag("REQUIRE-ML");
     const requirePayer = flag("REQUIRE-ML-PAYER");
-    const requireReplay = flag("REQUIRE-REPLAY");
+    const feeLimit = process.env["INPUT_MAX-FEE-LAMPORTS"];
+    if (flag("REQUIRE-FEE-LIMIT") && !feeLimit) return { issues: ["missing-fee-limit"] };
+    if (feeLimit && !positiveU64(feeLimit)) return { issues: ["invalid-fee-limit"] };
+    const requireReplay = flag("REQUIRE-REPLAY") || Boolean(feeLimit);
     // Actions may supply an empty string for an unset workflow variable.
     const requireId = flag("REQUIRE-TRANSACTION-ID");
     const expectedId = process.env["INPUT_EXPECTED-TRANSACTION-ID"];
     if (requireId && !expectedId) return { issues: ["missing-transaction-id"] };
     const expectedPayer = process.env["INPUT_EXPECTED-FEE-PAYER"];
-    if (flag("REQUIRE-FEE-PAYER") && !expectedPayer) return { issues: ["missing-fee-payer"] };
+    if ((flag("REQUIRE-FEE-PAYER") || feeLimit) && !expectedPayer) return { issues: ["missing-fee-payer"] };
     if (expectedPayer && !validAddress(expectedPayer)) return { issues: ["invalid-fee-payer"] };
-    const { terms, issue } = transferPolicy();
+    const { terms, issue } = transferPolicy(Boolean(feeLimit));
     if (issue) return { issues: [issue] };
     const record = process.env.INPUT_RECORD;
     const pins = evidencePins(record);
@@ -214,8 +224,17 @@ function evaluate() {
     }
     stage = "invalid-record";
     const replay = snapshot === undefined ? null : checkSnapshot(wire, snapshot);
+    let feeWithinLimit;
     if (replay?.execution === "failed") issues.push("execution-failed");
     else if (requireReplay && !replay?.balanceReplayVerified) issues.push("replay-unavailable");
+    else if (feeLimit) {
+      // Only the candidate's verified direct transfer can satisfy the budget.
+      // The payer's total debit can include the payment itself.
+      if (replay.execution !== "success" || replay.verification !== "system-transfers" ||
+          replay.transfers.length !== 1) return { issues: ["invalid-record"] };
+      feeWithinLimit = BigInt(replay.feeLamports) <= BigInt(feeLimit);
+      if (!feeWithinLimit) issues.push("fee-limit-exceeded");
+    }
 
     // Only fixed labels, counts and booleans leave the verifier.
     const metrics = {
@@ -234,6 +253,7 @@ function evaluate() {
     if (expectedId) metrics["transaction-id-matched"] = true;
     if (expectedPayer) metrics["fee-payer-matched"] = true;
     if (terms) metrics["sol-transfer-matched"] = true;
+    if (feeWithinLimit !== undefined) metrics["fee-within-limit"] = feeWithinLimit;
     const plan = process.env["INPUT_SIGNER-PLAN"];
     if (plan) {
       stage = "invalid-signer-plan";
@@ -285,6 +305,9 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       "| Required free bytes | " + free + " |",
       "| Balance replay | " + replay + " |",
       "| Balance replay required | " + (requireReplay ? "Yes" : "No") + " |",
+      ...(Object.hasOwn(m, "fee-within-limit")
+        ? ["| Reported SOL fee | " + (m["fee-within-limit"] ? "Within limit" : "Over limit") + " |"]
+        : []),
       "",
     );
     if (m["plan-fee-payer-scheme"]) rows.push(

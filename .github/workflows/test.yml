@@ -31,6 +31,11 @@ jobs:
           require-transaction-id: 'true'
           expected-fee-payer: 'DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL'
           require-fee-payer: 'true'
+          expected-sender: 'DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL'
+          expected-recipient: 'H6JENrXn4t75FSeYDHMxUBYQdTPQp1twK3YzRNpqA7sK'
+          expected-lamports: '1000000'
+          max-fee-lamports: '5000'
+          require-fee-limit: 'true'
           baseline: fixtures/legacy-transfer.bin
           baseline-sha256: 'b38f7be43f37e44d2e565694d596abddc22f94d8e89327565ca18ad103fd4424'
           require-baseline-pin: 'true'
@@ -45,7 +50,9 @@ jobs:
           steps.review.outputs.record-pinned != '' ||
           steps.review.outputs.transaction-id-matched != 'true' ||
           steps.review.outputs.fee-payer-matched != 'true' ||
-          steps.review.outputs.sol-transfer-matched != '' ||
+          steps.review.outputs.sol-transfer-matched != 'true' ||
+          steps.review.outputs.balance-replay-verified != 'true' ||
+          steps.review.outputs.fee-within-limit != 'true' ||
           steps.review.outputs.remaining-bytes != '4294' ||
           steps.review.outputs.baseline-signatures-verified != 'true' ||
           steps.review.outputs.baseline-pinned != 'true' ||
@@ -70,6 +77,7 @@ jobs:
           steps.mixed.outputs.passed != 'true' ||
           steps.mixed.outputs.fee-payer-matched != '' ||
           steps.mixed.outputs.sol-transfer-matched != 'true' ||
+          steps.mixed.outputs.fee-within-limit != '' ||
           steps.mixed.outputs.signatures-verified != 'true' ||
           steps.mixed.outputs.wire-bytes != '3995' ||
           steps.mixed.outputs.plan-fee-payer-scheme != 'ML-DSA-44' ||

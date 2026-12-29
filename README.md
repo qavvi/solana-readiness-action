@@ -114,6 +114,33 @@ Incomplete inputs return `missing-sol-transfer`. Invalid addresses, identical se
 
 Check both `passed` and `sol-transfer-matched`. Matching the signed instruction leaves fees, execution and settlement unchecked. Even a failed payment can carry the right instructions.
 
+## Limit the reported SOL fee
+
+Give CI a fee ceiling from your approved order. The action checks the signed fee payer, sender, recipient and amount, then replays the candidate's reported balances. The ceiling applies to the fee alone. A sender who pays their own fee has a larger total debit. With a separate sponsor, the sponsor pays the fee and the sender pays the transfer amount.
+
+Run this step from a trusted checkout of this revision. The archived Edgenet transfer reports a 5,000 lamport fee on a 1,000,000 lamport payment. A ceiling of `5000` passes. Change it to `4999` to reproduce `fee-limit-exceeded`.
+
+```yaml
+- name: Check the approved payment and its fee
+  id: budget
+  uses: ./
+  with:
+    transaction: fixtures/readiness-transfer.json
+    transaction-sha256: '4d7cba9633dffaa285035452737f13502359b6197c573109f03c107d7e2b33a5'
+    expected-fee-payer: 'DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL'
+    expected-sender: 'DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL'
+    expected-recipient: 'H6JENrXn4t75FSeYDHMxUBYQdTPQp1twK3YzRNpqA7sK'
+    expected-lamports: '1000000'
+    max-fee-lamports: '5000'
+    require-fee-limit: 'true'
+```
+
+In your workflow, pin a reviewed commit containing this check. The `v1.0.0` release predates it. Keep the pins and ceiling outside the proposed change. Set `require-fee-limit` to `true` when a missing workflow variable must fail. Any nonempty ceiling requires the fee payer, sender, recipient, amount and successful replay, even when the individual requirement flags are false.
+
+Supply a JSON result or a signed binary with a separate `record`. A baseline cannot supply the candidate's balance evidence. The ceiling cannot relax the SDK's fee calculation or prove execution, settlement or finality. This offline check cannot prevent spending.
+
+Require both `passed` and `fee-within-limit` to be `true`. A successful fee check can coexist with a failed signer or size check. A missing required ceiling returns `missing-fee-limit`. Malformed limits return `invalid-fee-limit`. A failed execution or unavailable replay leaves the fee result absent. The action omits the fee and ceiling values from its outputs and summary.
+
 ## Pin the exact evidence files
 
 A transaction ID identifies the signed transaction. An RPC can report a different slot for those same bytes. To detect changes to a reviewed snapshot, pin the entire file before parsing it. The verifier hashes the bytes it actually reads, including whitespace and line endings.
@@ -262,6 +289,8 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `expected-recipient` | Empty | A different nonzero public base58 address receiving the SOL. |
 | `expected-lamports` | Empty | Positive decimal u64 string without leading zeros. Excludes fees. |
 | `require-sol-transfer` | `false` | Fail if any order value is empty, including when all three are missing. |
+| `max-fee-lamports` | Empty | Inclusive reported fee ceiling as a positive decimal u64 string without leading zeros. Requires the expected fee payer, all three SOL order terms and successful replay. |
+| `require-fee-limit` | `false` | Fail before reading files when the ceiling is missing or empty. |
 | `record` | Empty | Optional JSON result to match against independently supplied signed binary bytes. |
 | `signer-plan` | Empty | Optional list of candidate signer schemes in signed order, payer first. Adds a separate v2 estimate. |
 | `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
@@ -272,7 +301,7 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `min-free` | `0` | Minimum free bytes after projection. Accepts integers from 0 to 8192 inclusive. |
 | `require-ml-payer` | `false` | Require an ML-DSA-44 fee payer. Other signers may use Ed25519. |
 | `require-ml` | `false` | Require ML-DSA-44 for all current signers, including the payer. |
-| `require-replay` | `false` | Require a matching record with a supported local balance calculation. |
+| `require-replay` | `false` | Require a matching record with a supported local balance calculation. A fee ceiling always requires replay. |
 
 Use workspace-relative paths up to 4,096 characters with forward slashes. Symlinks, hard links, parent path segments and JSON files over 512 KiB are rejected. The baseline must be a different file from the transaction and any separate record. Flags accept `true` or `false`. Write byte limits as decimal integers without signs, whitespace or leading zeros.
 
@@ -303,6 +332,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
 | `fee-payer-matched` | True when the first signer matched the expected address. Omitted without a pin or when metrics are withheld. Other checks can still fail. |
 | `sol-transfer-matched` | True when the signed candidate matched the expected direct SOL transfer. Omitted when disabled or when metrics are withheld. Other checks can still fail. |
+| `fee-within-limit` | True at or below the ceiling, false above it. Omitted without a ceiling, without successful direct transfer replay or when metrics are withheld. Check `passed` separately. |
 | `fee-payer-scheme`, `ml-dsa-44`, `ed25519` | Current payer scheme and signer counts by scheme. |
 | `wire-bytes`, `projected-bytes`, `remaining-bytes` | Actual size, estimate and remaining space. Negative space means over budget. Unavailable projections leave the last two fields empty. |
 | `balance-replay-verified` | Whether supported balance changes were recomputed from a supplied record. |
