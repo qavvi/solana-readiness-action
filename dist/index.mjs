@@ -5341,6 +5341,11 @@ function readInputs(workspace, transaction, record, { transactionPin, recordPin,
   };
 }
 
+// src/compute.mjs
+function exceedsSignedComputeLimit({ config }, { execution, computeUnitsConsumed }) {
+  return execution === "success" && computeUnitsConsumed != null && (config?.mask & 4) !== 0 && computeUnitsConsumed > config.computeUnitLimit;
+}
+
 // src/transfer.mjs
 function matchesSolTransfer(tx, { sender, recipient, lamports }) {
   const n = tx.signers.length;
@@ -5533,13 +5538,14 @@ function projectPlan(input, tx) {
 function requireFields(value, names2) {
   if (!value || typeof value !== "object" || Array.isArray(value) || !names2.every((name) => Object.hasOwn(value, name))) throw Error();
 }
-function checkSnapshot(wire, snapshot) {
+function checkSnapshot({ wire, snapshot }, tx) {
   requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
   const { meta } = snapshot;
   requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
   if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
   const record = Object.hasOwn(meta, "computeUnitsConsumed") ? snapshot : { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay2 = verifyReadinessExecution(wire, record);
+  if (exceedsSignedComputeLimit(tx, replay2)) throw Error();
   if (replay2.verification === "edgenet-swap") {
     requireFields(meta, ["preTokenBalances", "postTokenBalances"]);
     for (const rows of [meta.preTokenBalances, meta.postTokenBalances]) {
@@ -5557,13 +5563,14 @@ function reportedIndex(snapshot) {
   if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
   return index;
 }
-function matchesReference(path, pin, candidate2, replay2, index) {
+function matchesReference(path, pin, candidate2, tx, replay2, index) {
   const other = readInputs(process.env.GITHUB_WORKSPACE, path, void 0, { transactionPin: pin });
   if (!other.snapshot || candidate2.files.includes(other.files[0])) throw Error();
-  const observed = checkSnapshot(other.wire, other.snapshot);
+  const sameWire = Buffer.from(candidate2.wire).equals(other.wire);
+  const observed = checkSnapshot(other, sameWire ? tx : inspectReadiness(other.wire));
   if (observed.execution !== "success" || !observed.balanceReplayVerified || observed.verification !== "system-transfers" || observed.transfers.length !== 1) throw Error();
   const position = reportedIndex(other.snapshot);
-  return Buffer.from(candidate2.wire).equals(other.wire) && replay2.slot === observed.slot && index === position && replay2.feeLamports === observed.feeLamports && replay2.computeUnitsConsumed === observed.computeUnitsConsumed && replay2.accountDeltas.length === observed.accountDeltas.length && replay2.accountDeltas.every((account, i) => {
+  return sameWire && replay2.slot === observed.slot && index === position && replay2.feeLamports === observed.feeLamports && replay2.computeUnitsConsumed === observed.computeUnitsConsumed && replay2.accountDeltas.length === observed.accountDeltas.length && replay2.accountDeltas.every((account, i) => {
     const otherAccount = observed.accountDeltas[i];
     return account.address === otherAccount.address && account.preLamports === otherAccount.preLamports && account.postLamports === otherAccount.postLamports;
   });
@@ -5573,7 +5580,7 @@ function compare({ baseline, maxGrowth, sha256: sha2562, preserve }, files, tx, 
   if (files.includes(prior.files[0])) throw Error();
   const before = inspectReadiness(prior.wire);
   if (prior.snapshot !== void 0) {
-    const replay2 = checkSnapshot(prior.wire, prior.snapshot);
+    const replay2 = checkSnapshot(prior, before);
     if (replay2.execution === "failed") issues.push("baseline-execution-failed");
   }
   if (!before.projection) issues.push("baseline-projection-unavailable");
@@ -5673,7 +5680,7 @@ function evaluate() {
       if (requireSender && senderScheme !== "ML-DSA-44") issues.push("sender-not-ml");
     }
     stage = "invalid-record";
-    const replay2 = snapshot === void 0 ? null : checkSnapshot(wire, snapshot);
+    const replay2 = snapshot === void 0 ? null : checkSnapshot(candidate2, tx);
     let feeWithinLimit, slotInWindow, referenceMatched;
     if (replay2?.execution === "failed") issues.push("execution-failed");
     else if (requireReplay && !replay2?.balanceReplayVerified) issues.push("replay-unavailable");
@@ -5690,7 +5697,7 @@ function evaluate() {
       if (reference) {
         const index = reportedIndex(snapshot);
         stage = "invalid-sol-reference";
-        if (!matchesReference(reference, referencePin, candidate2, replay2, index))
+        if (!matchesReference(reference, referencePin, candidate2, tx, replay2, index))
           return { issues: ["sol-reference-mismatch"] };
         referenceMatched = true;
       }

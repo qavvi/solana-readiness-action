@@ -1,6 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { assessReadiness, inspectReadiness, verifyReadinessExecution } from "@qavvi/capsules/readiness";
 import { ChecksumMismatch, readInputs } from "./read.mjs";
+import { exceedsSignedComputeLimit } from "./compute.mjs";
 import { matchedSolSenderScheme } from "./transfer.mjs";
 import { planSignerBudget } from "@qavvi/capsules/benchmark";
 import bs58 from "bs58";
@@ -161,7 +162,7 @@ function requireFields(value, names) {
       !names.every(name => Object.hasOwn(value, name))) throw Error();
 }
 
-function checkSnapshot(wire, snapshot) {
+function checkSnapshot({ wire, snapshot }, tx) {
   requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
   const { meta } = snapshot;
   requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
@@ -171,6 +172,7 @@ function checkSnapshot(wire, snapshot) {
   const record = Object.hasOwn(meta, "computeUnitsConsumed") ? snapshot :
     { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay = verifyReadinessExecution(wire, record);
+  if (exceedsSignedComputeLimit(tx, replay)) throw Error();
   if (replay.verification === "edgenet-swap") {
     requireFields(meta, ["preTokenBalances", "postTokenBalances"]);
     for (const rows of [meta.preTokenBalances, meta.postTokenBalances]) {
@@ -193,15 +195,17 @@ function reportedIndex(snapshot) {
 
 // A migration baseline can describe a different transaction. A payment
 // reference must describe this exact signed wire and the same ledger changes.
-function matchesReference(path, pin, candidate, replay, index) {
+function matchesReference(path, pin, candidate, tx, replay, index) {
   const other = readInputs(process.env.GITHUB_WORKSPACE, path, undefined, { transactionPin: pin });
   if (!other.snapshot || candidate.files.includes(other.files[0])) throw Error();
-  const observed = checkSnapshot(other.wire, other.snapshot);
+  // Reuse the verified inspection only when every signed byte matches.
+  const sameWire = Buffer.from(candidate.wire).equals(other.wire);
+  const observed = checkSnapshot(other, sameWire ? tx : inspectReadiness(other.wire));
   if (observed.execution !== "success" || !observed.balanceReplayVerified ||
       observed.verification !== "system-transfers" || observed.transfers.length !== 1) throw Error();
   const position = reportedIndex(other.snapshot);
   // Two valid v2 signatures can cover the same message and share its ID.
-  return Buffer.from(candidate.wire).equals(other.wire) &&
+  return sameWire &&
     replay.slot === observed.slot && index === position &&
     replay.feeLamports === observed.feeLamports &&
     replay.computeUnitsConsumed === observed.computeUnitsConsumed &&
@@ -220,7 +224,7 @@ function compare({ baseline, maxGrowth, sha256, preserve }, files, tx, issues) {
   // Only the candidate must satisfy today's limits and migration requirements.
   const before = inspectReadiness(prior.wire);
   if (prior.snapshot !== undefined) {
-    const replay = checkSnapshot(prior.wire, prior.snapshot);
+    const replay = checkSnapshot(prior, before);
     if (replay.execution === "failed") issues.push("baseline-execution-failed");
   }
   if (!before.projection) issues.push("baseline-projection-unavailable");
@@ -328,7 +332,7 @@ function evaluate() {
       if (requireSender && senderScheme !== "ML-DSA-44") issues.push("sender-not-ml");
     }
     stage = "invalid-record";
-    const replay = snapshot === undefined ? null : checkSnapshot(wire, snapshot);
+    const replay = snapshot === undefined ? null : checkSnapshot(candidate, tx);
     let feeWithinLimit, slotInWindow, referenceMatched;
     if (replay?.execution === "failed") issues.push("execution-failed");
     else if (requireReplay && !replay?.balanceReplayVerified) issues.push("replay-unavailable");
@@ -348,7 +352,7 @@ function evaluate() {
       if (reference) {
         const index = reportedIndex(snapshot);
         stage = "invalid-sol-reference";
-        if (!matchesReference(reference, referencePin, candidate, replay, index))
+        if (!matchesReference(reference, referencePin, candidate, tx, replay, index))
           return { issues: ["sol-reference-mismatch"] };
         referenceMatched = true;
       }

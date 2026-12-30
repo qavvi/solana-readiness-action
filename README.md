@@ -218,6 +218,11 @@ Agreement covers only the listed fields. The action does not compare logs, confi
 
 ## Limit reported compute units
 
+For a successful v2 transaction, the action checks any reported `meta.computeUnitsConsumed` against the explicit compute limit in the verified message. This check applies even without a workflow ceiling. The [Edgenet transfer](fixtures/readiness-transfer.json) signs a limit of 20,000 CU. A record claiming success at 20,001 CU fails even if the workflow allows 30,000.
+
+- A count equal to the signed limit is valid. An explicit zero allows only zero. An omitted limit, a missing or null count, and failed execution skip this comparison.
+- The action checks each record against its own signed bytes. A contradiction returns `invalid-record`, `invalid-sol-reference` or `invalid-baseline` for the corresponding input and withholds metrics. Pin a reviewed commit containing this check. The `v1.1.0` tag predates it.
+
 Set a compute ceiling to catch a higher RPC count even when the same signed transfer still balances. In a trusted checkout of this revision, the recorded Edgenet transfer passes at 150 compute units (CU). Lower the ceiling to 149 to reproduce `compute-limit-exceeded`.
 
 ```yaml

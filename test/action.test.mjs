@@ -6,10 +6,11 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { inspectReadiness } from "@qavvi/capsules/readiness";
+import { exceedsSignedComputeLimit } from "../src/compute.mjs";
 
 const snapshot = JSON.parse(readFileSync("fixtures/readiness-transfer.json"));
 const signed = Buffer.from(snapshot.transaction[0], "base64");
-const privateUnits = 73820194;
+const privateUnits = 17382;
 const legacy = readFileSync("fixtures/legacy-transfer.bin");
 const mixed = readFileSync("fixtures/mixed-transfer.bin");
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -1073,6 +1074,64 @@ test("slot window never credits a baseline, missing snapshot or unsuccessful rep
 });
 
 const computePolicy = { "max-compute-units": "150", "transaction-sha256": archivePin };
+
+function countedRecord(units, record = snapshot) {
+  return JSON.stringify({ ...record, meta: { ...record.meta, computeUnitsConsumed: units } });
+}
+
+test("signed compute limit rejects impossible success even under a looser workflow ceiling", t => {
+  assert.equal(inspectReadiness(signed).config.computeUnitLimit, 20_000);
+  const raw = countedRecord(20_001);
+  const files = { "record.json": raw };
+  rejectTransfer(t, { "max-compute-units": "30000", "transaction-sha256": digest(raw) },
+    "invalid-record", files);
+  rejectTransfer(t, {}, "invalid-record", files);
+  rejectTransfer(t, { transaction: "signed.bin", record: "record.json" }, "invalid-record", files);
+  for (const units of [20_000, 0, null, undefined]) {
+    const out = check(t, { "require-replay": "true" }, "", { "record.json": countedRecord(units) });
+    assert.equal(out["reported-compute-within-limit"], undefined);
+  }
+});
+
+test("signed compute limit invalidates a pinned SOL reference before comparing counts", t => {
+  const bytes = countedRecord(20_001);
+  rejectTransfer(t, { ...referenceInputs, "sol-reference-sha256": digest(bytes) },
+    "invalid-sol-reference", { [reference]: bytes });
+  const exact = countedRecord(20_000);
+  const input = { ...referenceInputs, "transaction-sha256": digest(exact), "sol-reference-sha256": digest(exact) };
+  const out = check(t, input, "", { "record.json": exact, [reference]: exact });
+  assert.equal(out["sol-reference-matched"], "true");
+});
+
+test("signed compute limit checks a baseline independently of the candidate and its policy", t => {
+  const policy = { ...compare, transaction: "legacy.bin", baseline: "before.json" };
+  const bytes = countedRecord(20_001);
+  rejectTransfer(t, { ...policy, "baseline-sha256": digest(bytes) },
+    "invalid-baseline", { [policy.baseline]: bytes });
+  check(t, { ...computePolicy, ...compare, baseline: policy.baseline }, "",
+    { "record.json": archive, [policy.baseline]: countedRecord(20_000) });
+});
+
+test("signed compute limit leaves failed execution and its diagnostics intact", t => {
+  const failed = structuredClone(snapshot);
+  failed.meta.err = "InsufficientFundsForFee";
+  failed.meta.status = { Err: failed.meta.err };
+  failed.meta.postBalances = [...failed.meta.preBalances];
+  failed.meta.postBalances[0] -= failed.meta.fee;
+  const bytes = countedRecord(20_001, failed);
+  check(t, { "max-compute-units": "150", "transaction-sha256": digest(bytes) },
+    "execution-failed", { "record.json": bytes });
+  check(t, { ...compare, baseline: "before.json" }, "baseline-execution-failed", { "before.json": bytes });
+});
+
+test("signed compute limit distinguishes explicit zero from a missing configuration bit", () => {
+  const reported = { execution: "success", computeUnitsConsumed: 1 };
+  const zero = { config: { mask: 4, computeUnitLimit: 0 } };
+  assert.equal(exceedsSignedComputeLimit(zero, reported), true);
+  assert.equal(exceedsSignedComputeLimit(zero, { ...reported, computeUnitsConsumed: 0 }), false);
+  assert.equal(exceedsSignedComputeLimit({ config: { mask: 8, computeUnitLimit: 0 } }, reported), false);
+  assert.equal(exceedsSignedComputeLimit(inspectReadiness(legacy), reported), false);
+});
 
 test("compute limit is opt-in, inclusive and independent of other payment checks", t => {
   const files = { "record.json": archive };
