@@ -173,6 +173,49 @@ Both endpoints count. Set them equal to require one slot. Raising `first-slot` t
 
 The wallet signs the payment message. RPC supplies the slot. A file digest only confirms which bytes you reviewed. This check cannot prove the cluster, inclusion or finality, prevent reuse within a window or authorize credit.
 
+## Compare two observations of a SOL payment
+
+Two records can show the same transfer and both balance while reporting different starting balances. Set `sol-reference` to catch this before accepting a payment record in CI. A [migration baseline](#limit-growth-against-a-reviewed-transaction) can still describe a different transaction.
+
+In a trusted checkout of this revision, run `npm ci --ignore-scripts --no-audit --no-fund` before the example. It uses two encodings of **one archived Edgenet observation** at slot 555506 to exercise the comparison offline.
+
+```yaml
+- name: Extract the same Edgenet record from the pinned SDK for this offline test
+  run: |
+    node --input-type=module <<'NODE'
+    import { readFileSync, writeFileSync } from 'node:fs';
+    const path = 'node_modules/@qavvi/capsules/examples/solana/edgenet-ml-dsa-transfer.json';
+    const { record } = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync('sol-reference.json', JSON.stringify(record), { flag: 'wx' });
+    NODE
+- name: Require the two SOL records to agree
+  id: agreement
+  uses: ./
+  with:
+    transaction: fixtures/edgenet-transfer-555506.json
+    transaction-sha256: '10a13e6bda6c84dc9a130e4e664c8aee137578913158610dd301ea99a24b906b'
+    sol-reference: sol-reference.json
+    sol-reference-sha256: '6c30f55276556a9f6bcf18b8082b1fb59a094e6e60d27a15927abd1e92087780'
+    require-sol-reference: 'true'
+    expected-sender: 'mfeFx1xvbVUbfvfSfYzjpMP8cW4WPPfhPuP7X16gNzm'
+    expected-recipient: 'GPhc7rtrhjXVojvzoiV1F2GnAoUcQA1XhvNV3A9iABF5'
+    expected-lamports: '1000000'
+- name: Check agreement and the overall verdict
+  if: >-
+    steps.agreement.outputs.passed != 'true' ||
+    steps.agreement.outputs.balance-replay-verified != 'true' ||
+    steps.agreement.outputs.sol-reference-matched != 'true'
+  run: exit 1
+```
+
+For your own workflow, collect separate observations from the same cluster. Save each base64 `getTransaction` result object without its RPC envelope. Pin a reviewed action commit containing the check. The `v1.0.0` tag predates it. Keep the approved order and [file digests](#pin-the-exact-evidence-files) outside the proposed change. A binary candidate with a separate `record` requires both candidate digests in addition to the reference digest.
+
+- Both records must pass balance replay for one direct SOL transfer. The action compares every signed byte, the slot, fee and each account's starting and ending lamports. If either record reports `transactionIndex` or `meta.computeUnitsConsumed`, the other must report the same value. Zero counts. Null and missing both mean unreported.
+- Either reference input enables the check. Set `require-sol-reference` to `true` to fail on empty variables. Missing inputs return `missing-sol-reference`. A malformed digest returns `invalid-sol-reference-pin`. Changed file bytes return `sol-reference-checksum-mismatch`.
+- Reusing a candidate file or supplying an invalid reference returns `invalid-sol-reference`. Conflicting observations return `sol-reference-mismatch`. Other policies can still fail after a match, so require both `passed` and `sol-reference-matched`.
+
+Agreement covers only the listed fields. The action does not compare logs, confirmation status or block contents. Two copies can agree on incorrect data. This check cannot prove source independence, VM execution, inclusion or finality, or authorize credit.
+
 ## Limit reported compute units
 
 Set a compute ceiling to catch a higher RPC count even when the same signed transfer still balances. In a trusted checkout of this revision, the recorded Edgenet transfer passes at 150 compute units (CU). Lower the ceiling to 149 to reproduce `compute-limit-exceeded`.
@@ -388,6 +431,9 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `expected-recipient` | Empty | A different nonzero public base58 address receiving the SOL. |
 | `expected-lamports` | Empty | Positive decimal u64 string without leading zeros. Excludes fees. |
 | `require-sol-transfer` | `false` | Fail if any order value is empty, including when all three are missing. |
+| `sol-reference` | Empty | Separate [SOL observation](#compare-two-observations-of-a-sol-payment) in a workspace JSON file. Requires the exact order, all file pins and successful replay. |
+| `sol-reference-sha256` | Empty | SHA-256 of the complete reference file in 64 lowercase hex digits. |
+| `require-sol-reference` | `false` | Require the reference and its digest even when both workflow variables are empty. |
 | `max-fee-lamports` | Empty | Inclusive reported fee ceiling as a positive decimal u64 string without leading zeros. Requires the expected fee payer, all three SOL order terms and successful replay. |
 | `require-fee-limit` | `false` | Fail before reading files when the ceiling is missing or empty. |
 | `max-compute-units` | Empty | [Inclusive reported CU limit](#limit-reported-compute-units), including zero. Requires all candidate file pins and successful balance replay. |
@@ -412,7 +458,7 @@ Use workspace-relative paths up to 4,096 characters with forward slashes. Symlin
 
 ### Snapshot checks in this revision
 
-These checks apply to JSON transactions, separate records and baselines, even when the baseline checksum matches. The examples pinned to `v1.0.0` predate this change. Pin the reviewed commit to use the stricter reader.
+These checks apply to JSON transactions, separate records, SOL references and baselines, even when the baseline checksum matches. The examples pinned to `v1.0.0` predate this change. Pin the reviewed commit to use the stricter reader.
 
 - Save only the `getTransaction` result. Omit top-level `jsonrpc`, `result` and `error`. Keep nesting within 32 levels of objects and arrays. Each object needs unique keys after JSON escapes are decoded.
 - Numeric fields named `version`, `slot`, `transactionIndex`, `fee`, `computeUnitsConsumed`, `accountIndex`, `decimals`, `index`, `programIdIndex` or `stackHeight` must be unsigned integers up to 9,007,199,254,740,991 at every depth. The same rule applies to numeric entries in `preBalances`, `postBalances` and `accounts` arrays.
@@ -438,6 +484,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
 | `fee-payer-matched` | True when the first signer matched the expected address. Omitted without a pin or when metrics are withheld. Other checks can still fail. |
 | `sol-transfer-matched` | True when the signed candidate matched the expected direct SOL transfer. Omitted when disabled or when metrics are withheld. Other checks can still fail. |
+| `sol-reference-matched` | True when both pinned SOL records agree. Omitted without a match or when metrics are withheld. Check `passed` as well. |
 | `sol-sender-scheme` | Verified scheme of the matched SOL sender, `Ed25519` or `ML-DSA-44`. Omitted without an order match or when metrics are withheld. |
 | `fee-within-limit` | True at or below the ceiling, false above it. Omitted without a ceiling, without successful direct transfer replay or when metrics are withheld. Check `passed` separately. |
 | `reported-compute-within-limit` | True at or below the ceiling, false above it. Omitted without a checked candidate count or when metrics are withheld. Check `passed` separately. |

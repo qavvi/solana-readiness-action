@@ -48,6 +48,15 @@ inputs:
   require-sol-transfer:
     description: Require all three transfer inputs even when workflow variables are empty. Any nonempty transfer input enables the check.
     default: 'false'
+  sol-reference:
+    description: Workspace path to a separate getTransaction result (.json) for the same signed SOL transfer. Requires all three order inputs, pinned files and successful balance replay.
+    required: false
+  sol-reference-sha256:
+    description: Reviewed SHA-256 of the complete SOL reference file in 64 lowercase hex digits.
+    required: false
+  require-sol-reference:
+    description: Require the second observation and its file digest even when workflow variables are empty. Either nonempty input enables the check.
+    default: 'false'
   max-fee-lamports:
     description: Inclusive reported fee limit as a positive decimal u64. Requires the expected fee payer, all three SOL transfer inputs and successful balance replay.
     required: false
@@ -127,6 +136,8 @@ outputs:
     description: True when the verified first signer matched the expected fee payer. Omitted without a pin or when metrics are withheld.
   sol-transfer-matched:
     description: True when the signed candidate matched the expected direct SOL transfer. Omitted without a check or when metrics are withheld. Does not prove execution.
+  sol-reference-matched:
+    description: True when the two pinned SOL observations agree. Omitted without a match or when metrics are withheld. Check passed separately.
   sol-sender-scheme:
     description: Verified signature scheme of the matched SOL sender. Omitted without an order match or when metrics are withheld. Check passed separately.
   fee-within-limit:

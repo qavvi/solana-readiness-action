@@ -5412,6 +5412,11 @@ var descriptions = {
   "missing-sol-transfer": "Set expected-sender, expected-recipient and expected-lamports together from the approved order.",
   "invalid-sol-transfer": "Use distinct nonzero Solana addresses and a positive decimal u64 amount in lamports without leading zeros.",
   "sol-transfer-mismatch": "The signed candidate must contain only the expected direct SOL transfer. Check the accounts, amount and instructions.",
+  "missing-sol-reference": "Supply sol-reference and sol-reference-sha256 together for the second SOL observation.",
+  "invalid-sol-reference-pin": "Use 64 lowercase hex digits for sol-reference-sha256.",
+  "sol-reference-checksum-mismatch": "The SOL reference differs from its reviewed file.",
+  "invalid-sol-reference": "Use a separate pinned getTransaction JSON file with a successful direct SOL balance replay.",
+  "sol-reference-mismatch": "The signed transaction or reported SOL execution details differ between observations.",
   "missing-fee-limit": "Set max-fee-lamports when require-fee-limit is true.",
   "invalid-fee-limit": "Supply a positive decimal u64 fee limit in lamports without leading zeros.",
   "fee-limit-exceeded": "The reported fee for the reviewed SOL transfer exceeds the approved limit.",
@@ -5547,6 +5552,22 @@ function checkSnapshot(wire, snapshot) {
   if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay2.transactionId) throw Error();
   return replay2;
 }
+function reportedIndex(snapshot) {
+  const index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
+  if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
+  return index;
+}
+function matchesReference(path, pin, candidate2, replay2, index) {
+  const other = readInputs(process.env.GITHUB_WORKSPACE, path, void 0, { transactionPin: pin });
+  if (!other.snapshot || candidate2.files.includes(other.files[0])) throw Error();
+  const observed = checkSnapshot(other.wire, other.snapshot);
+  if (observed.execution !== "success" || !observed.balanceReplayVerified || observed.verification !== "system-transfers" || observed.transfers.length !== 1) throw Error();
+  const position = reportedIndex(other.snapshot);
+  return Buffer.from(candidate2.wire).equals(other.wire) && replay2.slot === observed.slot && index === position && replay2.feeLamports === observed.feeLamports && replay2.computeUnitsConsumed === observed.computeUnitsConsumed && replay2.accountDeltas.length === observed.accountDeltas.length && replay2.accountDeltas.every((account, i) => {
+    const otherAccount = observed.accountDeltas[i];
+    return account.address === otherAccount.address && account.preLamports === otherAccount.preLamports && account.postLamports === otherAccount.postLamports;
+  });
+}
 function compare({ baseline, maxGrowth, sha256: sha2562, preserve }, files, tx, issues) {
   const prior = readInputs(process.env.GITHUB_WORKSPACE, baseline, void 0, { transactionPin: sha2562 });
   if (files.includes(prior.files[0])) throw Error();
@@ -5608,7 +5629,13 @@ function evaluate() {
     const slots = slotPolicy();
     if (slots.issue) return { issues: [slots.issue] };
     const { bounds } = slots;
-    const needsPinnedReplay = Boolean(bounds) || computeLimit !== void 0;
+    const reference = process.env["INPUT_SOL-REFERENCE"];
+    const referencePin = process.env["INPUT_SOL-REFERENCE-SHA256"];
+    if ((flag("REQUIRE-SOL-REFERENCE") || reference || referencePin) && (!reference || !referencePin))
+      return { issues: ["missing-sol-reference"] };
+    if (referencePin && !/^[a-f0-9]{64}$/.test(referencePin))
+      return { issues: ["invalid-sol-reference-pin"] };
+    const needsPinnedReplay = Boolean(bounds || reference) || computeLimit !== void 0;
     const requireReplay = flag("REQUIRE-REPLAY") || Boolean(feeLimit) || needsPinnedReplay;
     const requireId = flag("REQUIRE-TRANSACTION-ID");
     const expectedId = process.env["INPUT_EXPECTED-TRANSACTION-ID"];
@@ -5616,18 +5643,19 @@ function evaluate() {
     const expectedPayer = process.env["INPUT_EXPECTED-FEE-PAYER"];
     if ((flag("REQUIRE-FEE-PAYER") || feeLimit) && !expectedPayer) return { issues: ["missing-fee-payer"] };
     if (expectedPayer && !validAddress(expectedPayer)) return { issues: ["invalid-fee-payer"] };
-    const { terms, issue } = transferPolicy(requireSender || Boolean(feeLimit || bounds));
+    const { terms, issue } = transferPolicy(requireSender || Boolean(feeLimit || bounds || reference));
     if (issue) return { issues: [issue] };
     const record = process.env.INPUT_RECORD;
     const pins = evidencePins(record, needsPinnedReplay);
     if (pins.issue) return { issues: [pins.issue] };
     stage = "invalid-input";
-    const { wire, snapshot, files } = readInputs(
+    const candidate2 = readInputs(
       process.env.GITHUB_WORKSPACE,
       process.env.INPUT_TRANSACTION,
       record,
       pins
     );
+    const { wire, snapshot, files } = candidate2;
     stage = "invalid-transaction";
     const { inspection: tx, issues } = assessReadiness(wire, {
       minFreeBytes: free,
@@ -5646,10 +5674,10 @@ function evaluate() {
     }
     stage = "invalid-record";
     const replay2 = snapshot === void 0 ? null : checkSnapshot(wire, snapshot);
-    let feeWithinLimit, slotInWindow;
+    let feeWithinLimit, slotInWindow, referenceMatched;
     if (replay2?.execution === "failed") issues.push("execution-failed");
     else if (requireReplay && !replay2?.balanceReplayVerified) issues.push("replay-unavailable");
-    else if (feeLimit || bounds) {
+    else if (feeLimit || bounds || reference) {
       if (replay2.execution !== "success" || replay2.verification !== "system-transfers" || replay2.transfers.length !== 1) return { issues: ["invalid-record"] };
       if (feeLimit) {
         feeWithinLimit = BigInt(replay2.feeLamports) <= BigInt(feeLimit);
@@ -5658,6 +5686,13 @@ function evaluate() {
       if (bounds) {
         slotInWindow = replay2.slot >= bounds.first && replay2.slot <= bounds.last;
         if (!slotInWindow) issues.push("slot-outside-window");
+      }
+      if (reference) {
+        const index = reportedIndex(snapshot);
+        stage = "invalid-sol-reference";
+        if (!matchesReference(reference, referencePin, candidate2, replay2, index))
+          return { issues: ["sol-reference-mismatch"] };
+        referenceMatched = true;
       }
     }
     const metrics = {
@@ -5674,6 +5709,7 @@ function evaluate() {
     if (pins.transactionPin) metrics["transaction-pinned"] = true;
     if (pins.recordPin) metrics["record-pinned"] = true;
     if (pins.wirePin) metrics["wire-pinned"] = true;
+    if (referenceMatched) metrics["sol-reference-matched"] = true;
     if (expectedId) metrics["transaction-id-matched"] = true;
     if (expectedPayer) metrics["fee-payer-matched"] = true;
     if (senderScheme) {
@@ -5711,6 +5747,8 @@ function evaluate() {
       requireReplay
     };
   } catch (error) {
+    if (stage === "invalid-sol-reference" && error instanceof ChecksumMismatch)
+      return { issues: ["sol-reference-checksum-mismatch"] };
     if (stage === "invalid-input" && error instanceof ChecksumMismatch) {
       if (error.role === "wire") return { issues: ["wire-checksum-mismatch"] };
       return { issues: [error.role === "record" ? "record-checksum-mismatch" : "transaction-checksum-mismatch"] };
@@ -5749,6 +5787,7 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
         "| Expected SOL transfer | Matched |",
         "| SOL sender | " + m["sol-sender-scheme"] + " |"
       ] : [],
+      ...m["sol-reference-matched"] ? ["| SOL reference | Matched |"] : [],
       "| Verified signatures | " + m["ml-dsa-44"] + " ML-DSA-44, " + m.ed25519 + " Ed25519 |",
       "| ML-DSA-44 required | " + mlRequired + " |",
       "| Projected v2 bytes | " + displayBytes(m["projected-bytes"]) + " |",

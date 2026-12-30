@@ -49,7 +49,7 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = [], hos
   for (const key of ["first-slot", "last-slot", "max-compute-units"]) {
     if (inputs[key]?.length >= 6) privateText.push(inputs[key]);
   }
-  for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256", "wire-sha256"]) {
+  for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256", "wire-sha256", "sol-reference-sha256"]) {
     if (inputs[key]) privateText.push(inputs[key]);
   }
   privateText.push(archivePin);
@@ -1448,4 +1448,116 @@ test("retention requires a pinned baseline and verifies both the JSON and binary
   const candidate = check(t, { ...retention, ...staged, "signer-plan": "" },
     "invalid-transaction", { ...positions, "mixed.bin": modified });
   assert.deepEqual(Object.keys(candidate), ["passed", "issues"]);
+});
+
+const reference = "private-canary.json";
+const referenceInputs = {
+  ...transfer, "transaction-sha256": digest(JSON.stringify(snapshot)),
+  "sol-reference": reference, "sol-reference-sha256": archivePin,
+};
+
+test("SOL reference requires both approved files and a complete order before any reads", t => {
+  const missing = { transaction: "missing.bin" };
+  for (const fields of [
+    { "require-sol-reference": "true" },
+    { "require-sol-reference": "true", "sol-reference": "", "sol-reference-sha256": "" },
+    { "sol-reference": reference },
+    { "sol-reference-sha256": archivePin },
+  ]) rejectTransfer(t, { ...missing, ...fields }, "missing-sol-reference");
+  for (const pin of [archivePin.toUpperCase(), archivePin.slice(1), archivePin + "\n", "private-canary"])
+    rejectTransfer(t, { ...missing, ...referenceInputs, "sol-reference-sha256": pin }, "invalid-sol-reference-pin");
+  for (const flag of ["", "1", "yes"])
+    rejectTransfer(t, { ...missing, ...referenceInputs, "require-sol-reference": flag }, "invalid-policy");
+  rejectTransfer(t, { ...missing, ...referenceInputs, "transaction-sha256": "", "require-evidence-pins": "false" }, "invalid-evidence-pins");
+  rejectTransfer(t, { ...missing, ...referenceInputs, record: "other.json" }, "invalid-evidence-pins");
+  rejectTransfer(t, { ...missing, ...referenceInputs, "expected-recipient": "" }, "missing-sol-transfer");
+  assert.deepEqual(check(t, { "sol-reference": "", "sol-reference-sha256": "", "require-sol-reference": "false" }), check(t));
+});
+
+test("SOL reference accepts agreeing snapshots separately from a different migration baseline", t => {
+  const files = { [reference]: archive };
+  const out = check(t, { ...referenceInputs, ...compare, "require-replay": "false" }, "", files,
+    ["| SOL reference | Matched |", "| Balance replay required | Yes |"]);
+  assert.equal(out["sol-reference-matched"], "true");
+  assert.equal(out["baseline-format"], "legacy");
+  assert.equal(out["balance-replay-verified"], "true");
+  const split = { ...referenceInputs, transaction: "signed.bin", record: "record.json",
+    "require-sol-reference": "true", "transaction-sha256": digest(signed),
+    "record-sha256": referenceInputs["transaction-sha256"] };
+  assert.equal(check(t, split, "", files)["sol-reference-matched"], "true");
+  rejectTransfer(t, { ...split, "sol-reference": "./record.json", "sol-reference-sha256": split["record-sha256"] },
+    "invalid-sol-reference", files);
+  rejectTransfer(t, { ...split, "record-sha256": archivePin }, "record-checksum-mismatch", files);
+  const noReplay = check(t, { ...referenceInputs, transaction: "signed.bin", "transaction-sha256": digest(signed) },
+    "replay-unavailable", files);
+  assert.equal(noReplay["sol-reference-matched"], undefined);
+  const capped = check(t, { ...referenceInputs, "max-compute-units": "149" }, "compute-limit-exceeded", files);
+  assert.equal(capped["sol-reference-matched"], "true");
+  assert.equal(capped.passed, "false");
+});
+
+test("SOL reference rejects stale or malformed evidence without revealing file contents", t => {
+  rejectTransfer(t, referenceInputs, "sol-reference-checksum-mismatch", { [reference]: archive + "\n" });
+  rejectTransfer(t, { ...referenceInputs, "sol-reference": "record.json",
+    "sol-reference-sha256": referenceInputs["transaction-sha256"] }, "invalid-sol-reference");
+  rejectTransfer(t, { ...referenceInputs, "sol-reference": "signed.bin", "sol-reference-sha256": digest(signed) },
+    "invalid-sol-reference");
+  const failed = structuredClone(snapshot);
+  failed.meta.err = "InsufficientFundsForFee";
+  failed.meta.status = { Err: failed.meta.err };
+  failed.meta.postBalances = [...failed.meta.preBalances];
+  failed.meta.postBalances[0] -= failed.meta.fee;
+  for (const bytes of [
+    JSON.stringify(failed), JSON.stringify({ ...snapshot, transactionIndex: "0" }),
+    JSON.stringify({ ...snapshot, signature: "private-canary" }),
+    JSON.stringify({ ...snapshot, meta: { ...snapshot.meta, fee: 5001 } }),
+    '{"slot":851974,' + JSON.stringify(snapshot).slice(1),
+  ]) rejectTransfer(t, { ...referenceInputs, "sol-reference-sha256": digest(bytes) },
+    "invalid-sol-reference", { [reference]: bytes });
+  const data = JSON.stringify(failed);
+  const out = check(t, { ...referenceInputs, "transaction-sha256": digest(data) },
+    "execution-failed", { "record.json": data, [reference]: archive });
+  assert.equal(out["sol-reference-matched"], undefined);
+});
+
+test("SOL reference checks each reported field after replay, including zero and missing values", t => {
+  const run = (left, right, issue = "", defaults = false) => {
+    const a = JSON.stringify(left), b = JSON.stringify(right);
+    return check(t, { ...referenceInputs, "transaction-sha256": digest(a), "sol-reference-sha256": digest(b) },
+      issue, { "record.json": a, [reference]: b }, [], defaults);
+  };
+  for (const change of [
+    s => s.slot++, s => s.transactionIndex++, s => delete s.transactionIndex,
+    s => s.meta.computeUnitsConsumed = 0, s => delete s.meta.computeUnitsConsumed,
+    ...[0, 1, 2].map(i => s => { s.meta.preBalances[i]++; s.meta.postBalances[i]++; }),
+  ]) {
+    const other = structuredClone(snapshot);
+    change(other);
+    const out = run(snapshot, other, "sol-reference-mismatch", true);
+    assert.deepEqual(out, { passed: "false", issues: "sol-reference-mismatch" });
+  }
+  const none = structuredClone(snapshot);
+  delete none.transactionIndex;
+  delete none.meta.computeUnitsConsumed;
+  const empty = structuredClone(none);
+  empty.transactionIndex = null;
+  empty.meta.computeUnitsConsumed = null;
+  assert.equal(run(none, empty, "", true)["sol-reference-matched"], "true");
+  const malformed = { ...snapshot, transactionIndex: "0" };
+  assert.equal(run(malformed, snapshot, "invalid-record").passed, "false");
+});
+
+test("SOL reference checks the entire signed wire even with the same v2 ID and sponsored order", t => {
+  const resigned = readFileSync("fixtures/mixed-resigned.bin");
+  assert.equal(inspectReadiness(mixed).transactionId, inspectReadiness(resigned).transactionId);
+  const record = wire => JSON.stringify({
+    version: 2, slot: 1, transaction: [wire.toString("base64"), "base64"],
+    meta: { fee: 10000, err: null, preBalances: [20000, 5, 0, 1], postBalances: [10000, 4, 1, 1] },
+  });
+  const input = { ...sponsoredOrder, transaction: "record.json", "transaction-sha256": digest(record(mixed)),
+    "sol-reference": reference, "sol-reference-sha256": digest(record(mixed)) };
+  const files = { "record.json": record(mixed), [reference]: record(mixed) };
+  assert.equal(check(t, input, "", files)["sol-reference-matched"], "true");
+  rejectTransfer(t, { ...input, "sol-reference-sha256": digest(record(resigned)) },
+    "sol-reference-mismatch", { ...files, [reference]: record(resigned) });
 });

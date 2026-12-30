@@ -20,6 +20,32 @@ jobs:
       - run: npm run build
       - run: git diff --exit-code -- dist
       - run: npm test
+      - name: Extract the same Edgenet record from the pinned SDK for this offline test
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = 'node_modules/@qavvi/capsules/examples/solana/edgenet-ml-dsa-transfer.json';
+          const { record } = JSON.parse(readFileSync(path, 'utf8'));
+          writeFileSync('sol-reference.json', JSON.stringify(record), { flag: 'wx' });
+          NODE
+      - name: Require the two SOL records to agree
+        id: agreement
+        uses: ./
+        with:
+          transaction: fixtures/edgenet-transfer-555506.json
+          transaction-sha256: '10a13e6bda6c84dc9a130e4e664c8aee137578913158610dd301ea99a24b906b'
+          sol-reference: sol-reference.json
+          sol-reference-sha256: '6c30f55276556a9f6bcf18b8082b1fb59a094e6e60d27a15927abd1e92087780'
+          require-sol-reference: 'true'
+          expected-sender: 'mfeFx1xvbVUbfvfSfYzjpMP8cW4WPPfhPuP7X16gNzm'
+          expected-recipient: 'GPhc7rtrhjXVojvzoiV1F2GnAoUcQA1XhvNV3A9iABF5'
+          expected-lamports: '1000000'
+      - name: Check agreement and the overall verdict
+        if: >-
+          steps.agreement.outputs.passed != 'true' ||
+          steps.agreement.outputs.balance-replay-verified != 'true' ||
+          steps.agreement.outputs.sol-reference-matched != 'true'
+        run: exit 1
       - name: Check the recorded transfer against the reviewed legacy fixture
         id: review
         uses: ./
@@ -60,6 +86,7 @@ jobs:
           steps.review.outputs.transaction-id-matched != 'true' ||
           steps.review.outputs.fee-payer-matched != 'true' ||
           steps.review.outputs.sol-transfer-matched != 'true' ||
+          steps.review.outputs.sol-reference-matched != '' ||
           steps.review.outputs.sol-sender-scheme != 'ML-DSA-44' ||
           steps.review.outputs.balance-replay-verified != 'true' ||
           steps.review.outputs.fee-within-limit != 'true' ||
