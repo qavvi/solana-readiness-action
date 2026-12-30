@@ -118,6 +118,7 @@ export function readInputs(workspace, transaction, record, { transactionPin, rec
   const extra = record ? readFile(root, record, jsonLimit, recordPin, "record") : undefined;
   const snapshot = json ? parseRecord(file.bytes) : extra ? parseRecord(extra.bytes) : undefined;
   // Hash the same bytes passed to signature verification, including every signature.
+  if (json && !Object.hasOwn(snapshot, "transaction")) throw Error();
   const wire = json ? signedBytesFromRecord(snapshot) : file.bytes;
   checkDigest(wire, wirePin, "wire");
   return {

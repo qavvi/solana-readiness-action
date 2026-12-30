@@ -5331,6 +5331,7 @@ function readInputs(workspace, transaction, record, { transactionPin, recordPin,
   const file = readFile(root, transaction, json ? jsonLimit : 8192, transactionPin, "transaction");
   const extra = record ? readFile(root, record, jsonLimit, recordPin, "record") : void 0;
   const snapshot = json ? parseRecord(file.bytes) : extra ? parseRecord(extra.bytes) : void 0;
+  if (json && !Object.hasOwn(snapshot, "transaction")) throw Error();
   const wire = json ? signedBytesFromRecord(snapshot) : file.bytes;
   checkDigest(wire, wirePin, "wire");
   return {
@@ -5520,8 +5521,24 @@ function projectPlan(input, tx) {
     "plan-fits": budget?.fitsSizeLimit ?? ""
   };
 }
+function requireFields(value, names2) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !names2.every((name) => Object.hasOwn(value, name))) throw Error();
+}
 function checkSnapshot(wire, snapshot) {
+  requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
+  const { meta } = snapshot;
+  requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
+  if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
   const replay2 = verifyReadinessExecution(wire, snapshot);
+  if (replay2.verification === "edgenet-swap") {
+    requireFields(meta, ["preTokenBalances", "postTokenBalances"]);
+    for (const rows of [meta.preTokenBalances, meta.postTokenBalances]) {
+      for (const row of rows) {
+        requireFields(row, ["accountIndex", "owner", "mint", "programId", "uiTokenAmount"]);
+        requireFields(row.uiTokenAmount, ["amount", "decimals"]);
+      }
+    }
+  }
   if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay2.transactionId) throw Error();
   return replay2;
 }

@@ -202,6 +202,8 @@ Any nonempty candidate digest enables checks for every candidate file. Use `requ
 
 Review the artifact first and keep its lowercase digest in a protected workflow or repository variable outside the submitted checkout. Pin the action to a reviewed commit supporting these inputs. The original `v1.0.0` tag predates them. Computing both values from the submitted files in the same job cannot detect substitution.
 
+In this revision, every candidate or baseline snapshot must contain its own `transaction`, `version`, `slot` and `meta`. Include `fee`, `err`, `preBalances` and `postBalances` in `meta`. A successful transfer needs an explicit `"err": null`. An Edgenet swap also needs both SPL balance lists with raw amounts and decimals. Missing evidence fails even when the file digest matches. Signed binary inputs without a snapshot still support signature and size checks.
+
 A match only establishes equality with the reviewed bytes. Signatures, transaction ID checks and replay requirements still apply. A checksum cannot prove that an RPC reported the real slot or that a transaction finalized. The SDK's public payment record and a raw RPC result are different files and need separate digests.
 
 ### Match the signed binary inside JSON

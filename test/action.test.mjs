@@ -13,7 +13,7 @@ const legacy = readFileSync("fixtures/legacy-transfer.bin");
 const mixed = readFileSync("fixtures/mixed-transfer.bin");
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 
-function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
+function check(t, inputs = {}, expected = "", files = {}, summaryLines = [], hostDefaults = false) {
   const root = mkdtempSync(join(tmpdir(), "readiness-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const env = {
@@ -29,7 +29,8 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
   symlinkSync(".", join(root, "folder"));
   writeFileSync(join(root, "original.bin"), legacy);
   linkSync(join(root, "original.bin"), join(root, "hard-link.bin"));
-  const result = spawnSync(process.execPath, [resolve("dist/index.mjs")], {
+  const preload = hostDefaults ? ["--import", resolve("test/record-defaults.mjs")] : [];
+  const result = spawnSync(process.execPath, [...preload, resolve("dist/index.mjs")], {
     env, cwd: root, encoding: "utf8", timeout: 10000,
   });
   const raw = readFileSync(env.GITHUB_OUTPUT, "utf8");
@@ -420,6 +421,23 @@ test("snapshot depth counts containers and ignores escaped punctuation in string
   for (let depth = 1; depth < 32; depth++) value = [value];
   check(t, {}, "", { "record.json": JSON.stringify({ ...snapshot, value }) });
   check(t, {}, "invalid-input", { "record.json": JSON.stringify({ ...snapshot, value: [value] }) });
+});
+
+test("swap replay requires SPL evidence inside the approved file", t => {
+  const { record } = JSON.parse(readFileSync("node_modules/@qavvi/capsules/examples/solana/edgenet-ml-dsa-swap.json"));
+  const run = (value, issue) => {
+    const raw = JSON.stringify(value);
+    check(t, { "require-replay": "true", "transaction-sha256": digest(raw) },
+      issue, { "record.json": raw }, [], true);
+  };
+  run(record, "");
+  for (const key of ["preTokenBalances", "accountIndex", "mint", "owner", "programId", "uiTokenAmount", "amount", "decimals"]) {
+    const changed = structuredClone(record);
+    const row = changed.meta.preTokenBalances[0];
+    const source = [changed.meta, row, row.uiTokenAmount].find(part => Object.hasOwn(part, key));
+    delete source[key];
+    run(changed, "invalid-record");
+  }
 });
 
 test("snapshot swap replay allows fractional UI values and checks exact SPL indexes and decimals", t => {
@@ -940,6 +958,26 @@ const feePolicy = { ...transfer, "expected-fee-payer": reviewedPayer, "max-fee-l
 const windowPolicy = {
   ...transfer, "transaction-sha256": archivePin, "first-slot": "851974", "last-slot": "851974",
 };
+
+test("approved snapshots cannot use inherited execution fields in any file role", t => {
+  const inputs = { ...windowPolicy, ...feePolicy, "require-evidence-pins": "true" };
+  const run = (policy, files, issue) => check(t, policy, issue, files, [], true);
+  const good = run(inputs, { "record.json": archive }, "");
+  assert.equal(good["reported-slot-in-window"], "true");
+  assert.equal(good["fee-within-limit"], "true");
+  for (const key of ["transaction", "version", "slot", "meta", "fee", "err", "preBalances", "postBalances"]) {
+    const changed = structuredClone(snapshot);
+    delete (Object.hasOwn(changed, key) ? changed : changed.meta)[key];
+    const raw = JSON.stringify(changed);
+    const pin = digest(raw);
+    const files = { "record.json": raw };
+    run({ ...inputs, "transaction-sha256": pin }, files, key === "transaction" ? "invalid-input" : "invalid-record");
+    run({ ...inputs, transaction: "signed.bin", record: "record.json",
+      "transaction-sha256": digest(signed), "record-sha256": pin }, files, "invalid-record");
+    run({ ...inputs, baseline: "before.json", "baseline-sha256": pin, "max-growth": "0" },
+      { "record.json": archive, "before.json": raw }, "invalid-baseline");
+  }
+});
 
 test("slot window accepts both endpoints and leaves earlier workflows unchanged", t => {
   const files = { "record.json": archive };

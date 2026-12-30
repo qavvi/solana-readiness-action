@@ -145,8 +145,28 @@ function projectPlan(input, tx) {
   };
 }
 
+// The pinned SDK checks values. Require the evidence in the file itself,
+// even on a host that supplies matching defaults through the prototype.
+function requireFields(value, names) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      !names.every(name => Object.hasOwn(value, name))) throw Error();
+}
+
 function checkSnapshot(wire, snapshot) {
+  requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
+  const { meta } = snapshot;
+  requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
+  if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
   const replay = verifyReadinessExecution(wire, snapshot);
+  if (replay.verification === "edgenet-swap") {
+    requireFields(meta, ["preTokenBalances", "postTokenBalances"]);
+    for (const rows of [meta.preTokenBalances, meta.postTokenBalances]) {
+      for (const row of rows) {
+        requireFields(row, ["accountIndex", "owner", "mint", "programId", "uiTokenAmount"]);
+        requireFields(row.uiTokenAmount, ["amount", "decimals"]);
+      }
+    }
+  }
   // The SDK binds transactionId. Some archives also carry a signature label.
   if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay.transactionId) throw Error();
   return replay;
