@@ -25,6 +25,9 @@ const descriptions = {
   "missing-fee-limit": "Set max-fee-lamports when require-fee-limit is true.",
   "invalid-fee-limit": "Supply a positive decimal u64 fee limit in lamports without leading zeros.",
   "fee-limit-exceeded": "The reported fee for the reviewed SOL transfer exceeds the approved limit.",
+  "missing-slot-window": "Set both first-slot and last-slot from the approved order.",
+  "invalid-slot-window": "Use positive safe decimal integers without leading zeros. The first slot cannot exceed the last.",
+  "slot-outside-window": "The candidate reports the SOL transfer outside the approved slot window.",
   "invalid-transaction": "Check the signed bytes, transaction version and all required signatures.",
   "invalid-signer-plan": "List one ML-DSA-44 or Ed25519 per signer in signed order, payer first, separated by commas without spaces. Keep existing ML-DSA-44 signers.",
   "invalid-record": "The snapshot is invalid or does not match the signed transaction.",
@@ -80,8 +83,20 @@ function transferPolicy(needsOrder) {
   return { terms: { sender, recipient, lamports } };
 }
 
-function evidencePins(record) {
-  const required = flag("REQUIRE-EVIDENCE-PINS");
+function slotPolicy() {
+  const required = flag("REQUIRE-SLOT-WINDOW");
+  const first = process.env["INPUT_FIRST-SLOT"];
+  const last = process.env["INPUT_LAST-SLOT"];
+  if (!required && !first && !last) return {};
+  if (!first || !last) return { issue: "missing-slot-window" };
+  const slot = value => /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
+  if (!slot(first) || !slot(last) || Number(first) > Number(last))
+    return { issue: "invalid-slot-window" };
+  return { bounds: { first: Number(first), last: Number(last) } };
+}
+
+function evidencePins(record, needsPins) {
+  const required = flag("REQUIRE-EVIDENCE-PINS") || needsPins;
   const transactionPin = process.env["INPUT_TRANSACTION-SHA256"];
   const recordPin = process.env["INPUT_RECORD-SHA256"];
   const wirePin = process.env["INPUT_WIRE-SHA256"];
@@ -196,7 +211,10 @@ function evaluate() {
     const feeLimit = process.env["INPUT_MAX-FEE-LAMPORTS"];
     if (flag("REQUIRE-FEE-LIMIT") && !feeLimit) return { issues: ["missing-fee-limit"] };
     if (feeLimit && !positiveU64(feeLimit)) return { issues: ["invalid-fee-limit"] };
-    const requireReplay = flag("REQUIRE-REPLAY") || Boolean(feeLimit);
+    const slots = slotPolicy();
+    if (slots.issue) return { issues: [slots.issue] };
+    const { bounds } = slots;
+    const requireReplay = flag("REQUIRE-REPLAY") || Boolean(feeLimit || bounds);
     // Actions may supply an empty string for an unset workflow variable.
     const requireId = flag("REQUIRE-TRANSACTION-ID");
     const expectedId = process.env["INPUT_EXPECTED-TRANSACTION-ID"];
@@ -204,10 +222,12 @@ function evaluate() {
     const expectedPayer = process.env["INPUT_EXPECTED-FEE-PAYER"];
     if ((flag("REQUIRE-FEE-PAYER") || feeLimit) && !expectedPayer) return { issues: ["missing-fee-payer"] };
     if (expectedPayer && !validAddress(expectedPayer)) return { issues: ["invalid-fee-payer"] };
-    const { terms, issue } = transferPolicy(requireSender || Boolean(feeLimit));
+    const { terms, issue } = transferPolicy(requireSender || Boolean(feeLimit || bounds));
     if (issue) return { issues: [issue] };
     const record = process.env.INPUT_RECORD;
-    const pins = evidencePins(record);
+    // The slot is RPC metadata. Require approval of the complete record
+    // even when the workflow already pinned the signed transaction.
+    const pins = evidencePins(record, Boolean(bounds));
     if (pins.issue) return { issues: [pins.issue] };
     stage = "invalid-input";
     const { wire, snapshot, files } = readInputs(
@@ -234,16 +254,22 @@ function evaluate() {
     }
     stage = "invalid-record";
     const replay = snapshot === undefined ? null : checkSnapshot(wire, snapshot);
-    let feeWithinLimit;
+    let feeWithinLimit, slotInWindow;
     if (replay?.execution === "failed") issues.push("execution-failed");
     else if (requireReplay && !replay?.balanceReplayVerified) issues.push("replay-unavailable");
-    else if (feeLimit) {
-      // Only the candidate's verified direct transfer can satisfy the budget.
-      // The payer's total debit can include the payment itself.
+    else if (feeLimit || bounds) {
+      // Only successful replay of the candidate's direct transfer qualifies.
       if (replay.execution !== "success" || replay.verification !== "system-transfers" ||
           replay.transfers.length !== 1) return { issues: ["invalid-record"] };
-      feeWithinLimit = BigInt(replay.feeLamports) <= BigInt(feeLimit);
-      if (!feeWithinLimit) issues.push("fee-limit-exceeded");
+      if (feeLimit) {
+        // The payer's total debit can include the payment itself.
+        feeWithinLimit = BigInt(replay.feeLamports) <= BigInt(feeLimit);
+        if (!feeWithinLimit) issues.push("fee-limit-exceeded");
+      }
+      if (bounds) {
+        slotInWindow = replay.slot >= bounds.first && replay.slot <= bounds.last;
+        if (!slotInWindow) issues.push("slot-outside-window");
+      }
     }
 
     // Only fixed labels, counts and booleans leave the verifier.
@@ -268,6 +294,7 @@ function evaluate() {
       metrics["sol-sender-scheme"] = senderScheme;
     }
     if (feeWithinLimit !== undefined) metrics["fee-within-limit"] = feeWithinLimit;
+    if (slotInWindow !== undefined) metrics["reported-slot-in-window"] = slotInWindow;
     const plan = process.env["INPUT_SIGNER-PLAN"];
     if (plan) {
       stage = "invalid-signer-plan";
@@ -334,6 +361,9 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       "| Balance replay required | " + (requireReplay ? "Yes" : "No") + " |",
       ...(Object.hasOwn(m, "fee-within-limit")
         ? ["| Reported SOL fee | " + (m["fee-within-limit"] ? "Within limit" : "Over limit") + " |"]
+        : []),
+      ...(Object.hasOwn(m, "reported-slot-in-window")
+        ? ["| Reported transfer slot | " + (m["reported-slot-in-window"] ? "In range" : "Out of range") + " |"]
         : []),
       "",
     );

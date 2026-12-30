@@ -44,6 +44,9 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
     if (inputs[key]?.length >= 6) privateText.push(inputs[key]);
   }
   if (inputs["max-fee-lamports"]?.length >= 4) privateText.push(inputs["max-fee-lamports"]);
+  for (const key of ["first-slot", "last-slot"]) {
+    if (inputs[key]?.length >= 6) privateText.push(inputs[key]);
+  }
   for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256", "wire-sha256"]) {
     if (inputs[key]) privateText.push(inputs[key]);
   }
@@ -933,6 +936,102 @@ test("SOL sender policy requires a complete order and a supported verified trans
 });
 
 const feePolicy = { ...transfer, "expected-fee-payer": reviewedPayer, "max-fee-lamports": "5000" };
+
+const windowPolicy = {
+  ...transfer, "transaction-sha256": archivePin, "first-slot": "851974", "last-slot": "851974",
+};
+
+test("slot window accepts both endpoints and leaves earlier workflows unchanged", t => {
+  const files = { "record.json": archive };
+  const original = { ...transfer, "transaction-sha256": archivePin };
+  const before = check(t, original, "", files);
+  assert.equal(before["reported-slot-in-window"], undefined);
+  assert.deepEqual(check(t, { ...original,
+    "first-slot": "", "last-slot": "", "require-slot-window": "false" }, "", files), before);
+  for (const bounds of [
+    { "require-slot-window": "true" },
+    { "first-slot": "1" },
+    { "last-slot": "9007199254740991", "require-slot-window": "false" },
+  ]) {
+    const checked = check(t, { ...windowPolicy, ...bounds }, "", files,
+      ["| Reported transfer slot | In range |", "| Balance replay required | Yes |"]);
+    assert.deepEqual(checked, { ...before, "reported-slot-in-window": "true" });
+  }
+  for (const bounds of [
+    { "first-slot": "851975", "last-slot": "9007199254740991" },
+    { "first-slot": "1", "last-slot": "851973" },
+  ]) {
+    const result = check(t, { ...windowPolicy, ...bounds }, "slot-outside-window", files,
+      ["| Reported transfer slot | Out of range |"]);
+    assert.equal(result["reported-slot-in-window"], "false");
+    assert.equal(result["balance-replay-verified"], "true");
+  }
+});
+
+test("slot window requires canonical bounds, a complete order and all file pins before reading", t => {
+  const missing = { ...windowPolicy, transaction: "missing.bin" };
+  for (const key of ["first-slot", "last-slot"]) {
+    rejectTransfer(t, { ...missing, [key]: "" }, "missing-slot-window");
+    for (const value of ["0", "01", "-1", "+1", "1.1", "1e2", " 1", "1\n",
+      "9007199254740992", "1".repeat(40), "private-canary"])
+      rejectTransfer(t, { ...missing, [key]: value }, "invalid-slot-window");
+  }
+  rejectTransfer(t, { transaction: "missing.bin", "require-slot-window": "true" }, "missing-slot-window");
+  rejectTransfer(t, { ...missing, "first-slot": "851975" }, "invalid-slot-window");
+  for (const key of ["require-slot-window", "require-replay", "require-sol-transfer", "require-evidence-pins"])
+    rejectTransfer(t, { ...missing, [key]: "yes" }, "invalid-policy");
+  for (const key of Object.keys(transfer))
+    rejectTransfer(t, { ...missing, [key]: "" }, "missing-sol-transfer");
+  rejectTransfer(t, { ...missing, "transaction-sha256": "" }, "invalid-evidence-pins");
+  rejectTransfer(t, { ...missing, record: "absent.json" }, "invalid-evidence-pins");
+  rejectTransfer(t, { ...windowPolicy, "expected-lamports": "1000001" }, "sol-transfer-mismatch",
+    { "record.json": archive });
+});
+
+test("slot window checks the pinned candidate independently of file, wire and fee matches", t => {
+  const policy = { ...windowPolicy, ...feePolicy, "wire-sha256": digest(signed),
+    "expected-transaction-id": idV2, "require-replay": "false" };
+  const changed = JSON.stringify({ ...snapshot, slot: 851973, context: { slot: 851974 },
+    reportedSlotInWindow: true, blockTime: 851974 });
+  const files = { "record.json": changed };
+  rejectTransfer(t, policy, "transaction-checksum-mismatch", files);
+  const reviewed = { ...policy, "transaction-sha256": digest(changed) };
+  const early = check(t, reviewed, "slot-outside-window", files);
+  for (const key of ["transaction-pinned", "wire-pinned", "transaction-id-matched",
+    "sol-transfer-matched", "fee-within-limit", "balance-replay-verified"])
+    assert.equal(early[key], "true");
+  assert.equal(early["reported-slot-in-window"], "false");
+  const over = check(t, { ...reviewed, "max-fee-lamports": "4999" },
+    "fee-limit-exceeded,slot-outside-window", files);
+  assert.equal(over["fee-within-limit"], "false");
+  assert.equal(over["reported-slot-in-window"], "false");
+  const separate = { ...policy, transaction: "signed.bin", record: "record.json",
+    "transaction-sha256": digest(signed), "record-sha256": archivePin };
+  rejectTransfer(t, separate, "record-checksum-mismatch", files);
+  const inRange = check(t, { ...separate, "min-free": "4295" }, "insufficient-room",
+    { "record.json": archive });
+  assert.equal(inRange["reported-slot-in-window"], "true");
+});
+
+test("slot window never credits a baseline, missing snapshot or unsuccessful replay", t => {
+  const missing = check(t, { ...windowPolicy, transaction: "signed.bin", "transaction-sha256": digest(signed),
+    baseline: "record.json", "max-growth": "0", "require-replay": "false" }, "replay-unavailable");
+  assert.equal(missing["reported-slot-in-window"], undefined);
+  const failed = structuredClone(snapshot);
+  failed.meta.err = "InsufficientFundsForFee";
+  failed.meta.status = { Err: failed.meta.err };
+  failed.meta.postBalances = [...failed.meta.preBalances];
+  failed.meta.postBalances[0] -= failed.meta.fee;
+  const bytes = JSON.stringify(failed);
+  const rejected = check(t, { ...windowPolicy, "transaction-sha256": digest(bytes) },
+    "execution-failed", { "record.json": bytes });
+  assert.equal(rejected["reported-slot-in-window"], undefined);
+  for (const field of ['"slot":851974.00000000001', '"slot":851973,"slot":851974']) {
+    const edited = JSON.stringify(snapshot).replace('"slot":851974', field);
+    rejectTransfer(t, { ...windowPolicy, "transaction-sha256": digest(edited) },
+      "invalid-input", { "record.json": edited });
+  }
+});
 
 test("fee ceiling admits the exact reported fee without revealing amounts", t => {
   const order = { ...sponsor, ...transfer };

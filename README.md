@@ -141,6 +141,38 @@ Supply a JSON result or a signed binary with a separate `record`. A baseline can
 
 Require both `passed` and `fee-within-limit` to be `true`. A successful fee check can coexist with a failed signer or size check. A missing required ceiling returns `missing-fee-limit`. Malformed limits return `invalid-fee-limit`. A failed execution or unavailable replay leaves the fee result absent. The action omits the fee and ceiling values from its outputs and summary.
 
+## Check the reported payment slot
+
+An old payment can have the same sender, recipient and amount as a new order. Set a slot window from your order to reject an otherwise matching record outside that period. Use a trusted checkout of this revision for the example. The archived Edgenet transfer reports slot `851974`. The invoice period below is a test input.
+
+```yaml
+- name: Check the payment against the invoice period
+  id: invoice
+  uses: ./
+  with:
+    transaction: fixtures/readiness-transfer.json
+    transaction-sha256: '4d7cba9633dffaa285035452737f13502359b6197c573109f03c107d7e2b33a5'
+    expected-sender: 'DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL'
+    expected-recipient: 'H6JENrXn4t75FSeYDHMxUBYQdTPQp1twK3YzRNpqA7sK'
+    expected-lamports: '1000000'
+    first-slot: '851974'
+    last-slot: '852074'
+    require-slot-window: 'true'
+- name: Require a passing check and an in-range slot
+  if: >-
+    steps.invoice.outputs.passed != 'true' ||
+    steps.invoice.outputs.reported-slot-in-window != 'true'
+  run: exit 1
+```
+
+Both endpoints count. Set them equal to require one slot. Raising `first-slot` to `851975` returns `slot-outside-window` even though the signed transfer, balances and file digest still match. The summary shows the verdict and omits the slot numbers.
+
+- Supply both bounds as positive decimal integers up to 9,007,199,254,740,991 without leading zeros. Either nonempty input enables the check. Set `require-slot-window` to `true` so empty workflow variables cannot disable it. Missing bounds return `missing-slot-window`. Invalid or reversed bounds return `invalid-slot-window`.
+- The check requires the [exact order](#match-a-direct-sol-transfer-to-an-order), [SHA-256 pins for all candidate files](#pin-the-exact-evidence-files) and successful balance replay. For a signed binary plus a separate `record`, supply both `transaction-sha256` and `record-sha256`. A baseline cannot supply the candidate slot.
+- Pin a reviewed action commit containing this check. The `v1.0.0` tag predates it. Keep the file approvals, order and bounds outside the proposed change. Use the same cluster for the order and the evidence.
+
+The wallet signs the payment message. RPC supplies the slot. A file digest only confirms which bytes you reviewed. This check cannot prove the cluster, inclusion or finality, prevent reuse within a window or authorize credit.
+
 ## Pin the exact evidence files
 
 The same v2 message can have different valid signatures. An RPC can also report a different slot for the same signed bytes. To detect changes to a reviewed snapshot, pin the entire file before parsing it. The verifier hashes the bytes it actually reads, including whitespace and line endings.
@@ -330,6 +362,9 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `require-sol-transfer` | `false` | Fail if any order value is empty, including when all three are missing. |
 | `max-fee-lamports` | Empty | Inclusive reported fee ceiling as a positive decimal u64 string without leading zeros. Requires the expected fee payer, all three SOL order terms and successful replay. |
 | `require-fee-limit` | `false` | Fail before reading files when the ceiling is missing or empty. |
+| `first-slot` | Empty | Earliest [reported payment slot](#check-the-reported-payment-slot) allowed. Requires both bounds, all three SOL order terms, all candidate file digests and successful balance replay. |
+| `last-slot` | Empty | Latest permitted slot, inclusive. Use positive safe decimal integers without leading zeros. |
+| `require-slot-window` | `false` | Fail before reading files if either bound is missing or empty. |
 | `record` | Empty | Optional JSON result to match against independently supplied signed binary bytes. |
 | `signer-plan` | Empty | Optional list of candidate signer schemes in signed order, payer first. Adds a separate v2 estimate. |
 | `baseline` | Empty | A separate signed binary or self-contained `.json` result in the same format as `transaction`. Requires `max-growth`. |
@@ -341,7 +376,7 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `require-ml-payer` | `false` | Require an ML-DSA-44 fee payer. Other signers may use Ed25519. |
 | `require-ml-sender` | `false` | Require an ML-DSA-44 signature from the sender of the approved direct SOL transfer. Requires all three order inputs. |
 | `require-ml` | `false` | Require ML-DSA-44 for all current signers, including the payer. |
-| `require-replay` | `false` | Require a matching record with a supported local balance calculation. A fee ceiling always requires replay. |
+| `require-replay` | `false` | Require a matching record with a supported local balance calculation. A fee ceiling or slot window always requires replay. |
 
 Use workspace-relative paths up to 4,096 characters with forward slashes. Symlinks, hard links, parent path segments and JSON files over 512 KiB are rejected. The baseline must be a different file from the transaction and any separate record. Flags accept `true` or `false`. Write byte limits as decimal integers without signs, whitespace or leading zeros.
 
@@ -375,6 +410,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | `sol-transfer-matched` | True when the signed candidate matched the expected direct SOL transfer. Omitted when disabled or when metrics are withheld. Other checks can still fail. |
 | `sol-sender-scheme` | Verified scheme of the matched SOL sender, `Ed25519` or `ML-DSA-44`. Omitted without an order match or when metrics are withheld. |
 | `fee-within-limit` | True at or below the ceiling, false above it. Omitted without a ceiling, without successful direct transfer replay or when metrics are withheld. Check `passed` separately. |
+| `reported-slot-in-window` | True inside the inclusive bounds, false outside. Omitted without a window, without successful direct transfer replay or when metrics are withheld. Check `passed` separately. |
 | `fee-payer-scheme`, `ml-dsa-44`, `ed25519` | Current payer scheme and signer counts by scheme. |
 | `wire-bytes`, `projected-bytes`, `remaining-bytes` | Actual size, estimate and remaining space. Negative space means over budget. Unavailable projections leave the last two fields empty. |
 | `balance-replay-verified` | Whether supported balance changes were recomputed from a supplied record. |

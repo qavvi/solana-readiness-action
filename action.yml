@@ -54,6 +54,15 @@ inputs:
   require-fee-limit:
     description: Fail before reading files if max-fee-lamports is missing or empty. Any nonempty limit enables the check.
     default: 'false'
+  first-slot:
+    description: Earliest accepted transfer slot, inclusive. Supply both bounds, the exact SOL order and SHA-256 digests for all candidate files. Requires successful balance replay.
+    required: false
+  last-slot:
+    description: Latest accepted transfer slot, inclusive. Both bounds must be positive safe decimal integers without leading zeros.
+    required: false
+  require-slot-window:
+    description: Fail before reading files if either slot bound is empty. Any nonempty bound enables the check.
+    default: 'false'
   record:
     description: Optional path to a getTransaction JSON result for matching a separate signed binary.
     required: false
@@ -116,6 +125,8 @@ outputs:
     description: Verified signature scheme of the matched SOL sender. Omitted without an order match or when metrics are withheld. Check passed separately.
   fee-within-limit:
     description: Whether the replayed direct SOL transfer's reported fee fits the ceiling. Omitted without a limit or a successful replay. Check passed separately.
+  reported-slot-in-window:
+    description: Whether the replayed SOL transfer's reported slot is in the required range. Omitted without a window or successful replay, or when metrics are withheld. Check passed separately.
   fee-payer-scheme:
     description: Signature scheme of the current fee payer.
   ml-dsa-44:
