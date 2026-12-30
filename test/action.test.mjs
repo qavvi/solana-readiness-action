@@ -44,7 +44,7 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = []) {
     if (inputs[key]?.length >= 6) privateText.push(inputs[key]);
   }
   if (inputs["max-fee-lamports"]?.length >= 4) privateText.push(inputs["max-fee-lamports"]);
-  for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256"]) {
+  for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256", "wire-sha256"]) {
     if (inputs[key]) privateText.push(inputs[key]);
   }
   privateText.push(archivePin);
@@ -152,6 +152,89 @@ test("matching evidence pins do not replace ID, signature, snapshot or baseline 
   assert.equal(metrics["transaction-pinned"], "true");
   assert.equal(metrics["baseline-pinned"], "true");
   assert.equal(metrics.passed, "false");
+});
+
+test("wire pins distinguish two valid signatures over the same v2 message", t => {
+  const resigned = readFileSync("fixtures/mixed-resigned.bin");
+  const id = inspectReadiness(mixed).transactionId;
+  assert.equal(inspectReadiness(resigned).transactionId, id);
+  assert.notEqual(digest(mixed), digest(resigned));
+  // Synthetic balances. Even a fresh archive approval and matching ID cannot
+  // replace the operator's independently reviewed signed binary.
+  const policy = { ...sponsoredOrder, transaction: "record.json", "max-fee-lamports": "10000",
+    "expected-transaction-id": id, "require-evidence-pins": "true" };
+  for (const [wire, other] of [[mixed, resigned], [resigned, mixed]]) {
+    const record = JSON.stringify({
+      version: 2, slot: 1, transactionId: id, transaction: [wire.toString("base64"), "base64"],
+      wireSha256: digest(other), "wire-pinned": true,
+      meta: { fee: 10000, err: null, preBalances: [20000, 5, 0, 1], postBalances: [10000, 4, 1, 1] },
+    });
+    const files = { "record.json": record };
+    const pinned = { ...policy, "transaction-sha256": digest(record) };
+    const before = check(t, pinned, "", files);
+    assert.equal(before["transaction-id-matched"], "true");
+    assert.equal(before["fee-within-limit"], "true");
+    assert.equal(before["wire-pinned"], undefined);
+    assert.deepEqual(check(t, { ...pinned, "wire-sha256": digest(wire) }, "", files,
+      ["| Signed binary SHA-256 | Matched |"]), { ...before, "wire-pinned": "true" });
+    rejectTransfer(t, { ...pinned, "wire-sha256": digest(other) }, "wire-checksum-mismatch", files);
+  }
+});
+
+test("wire pins keep archive formatting, signatures, replay and baseline checks separate", t => {
+  const wirePin = "a6a17fa4d9d63bda00e6512ccaa54d26eb223af19f35819ef81d994c09260920";
+  assert.equal(digest(signed), wirePin);
+  const inputs = { ...pinnedEvidence, "require-wire-pin": "true", "wire-sha256": wirePin };
+  const files = { "record.json": archive };
+  const padded = archive.toString() + "\n";
+  const changed = { "record.json": padded };
+  const report = check(t, inputs, "", files);
+  assert.equal(report["wire-pinned"], "true");
+  assert.equal(report["transaction-pinned"], "true");
+  assert.equal(report["balance-replay-verified"], "true");
+  rejectTransfer(t, inputs, "transaction-checksum-mismatch", changed);
+  assert.deepEqual(check(t, { ...inputs, "transaction-sha256": digest(padded) }, "", changed), report);
+  rejectTransfer(t, { ...inputs, "wire-sha256": archivePin }, "wire-checksum-mismatch", files);
+  rejectTransfer(t, { ...inputs, "expected-transaction-id": secondId }, "transaction-id-mismatch", files);
+  const bad = JSON.stringify({ ...snapshot, meta: { ...snapshot.meta, postBalances: [0, 0, 0] } });
+  rejectTransfer(t, { ...inputs, "transaction-sha256": digest(bad) }, "invalid-record", { "record.json": bad });
+  const compare = { ...inputs, baseline: "legacy.bin", "baseline-sha256": digest(legacy), "max-growth": "0" };
+  rejectTransfer(t, { ...compare, "baseline-sha256": wirePin }, "invalid-baseline", files);
+  rejectTransfer(t, { ...compare, "wire-sha256": digest(legacy) }, "wire-checksum-mismatch", files);
+  const failed = check(t, { ...compare, "min-free": "4295" }, "insufficient-room", files);
+  assert.equal(failed["wire-pinned"], "true");
+  assert.equal(failed["baseline-pinned"], "true");
+});
+
+test("wire pins cover raw and paired binaries without replacing other evidence", t => {
+  const inputs = { transaction: "signed.bin", "wire-sha256": digest(signed), "transaction-sha256": digest(signed) };
+  assert.equal(check(t, inputs)["wire-pinned"], "true");
+  rejectTransfer(t, { ...inputs, "wire-sha256": archivePin }, "wire-checksum-mismatch");
+  const paired = { ...inputs, record: "record.json", "record-sha256": archivePin };
+  const files = { "record.json": archive };
+  const report = check(t, paired, "", files);
+  for (const key of ["wire-pinned", "record-pinned", "transaction-pinned", "balance-replay-verified"])
+    assert.equal(report[key], "true");
+  rejectTransfer(t, { ...paired, "wire-sha256": archivePin }, "wire-checksum-mismatch", files);
+  rejectTransfer(t, { ...paired, "record-sha256": digest(signed) }, "record-checksum-mismatch", files);
+  const damaged = Buffer.from(signed);
+  damaged[damaged.length - 1] ^= 1;
+  rejectTransfer(t, { ...inputs, "transaction-sha256": digest(damaged), "wire-sha256": digest(damaged) },
+    "invalid-transaction", { "signed.bin": damaged });
+});
+
+test("wire pins require all candidate files and reject incomplete policy before reading", t => {
+  const absent = { transaction: "missing.bin" };
+  const required = { ...absent, "require-wire-pin": "true" };
+  rejectTransfer(t, required, "missing-wire-pin");
+  rejectTransfer(t, { ...required, "wire-sha256": "" }, "missing-wire-pin");
+  rejectTransfer(t, { ...absent, "require-wire-pin": "1" }, "invalid-policy");
+  for (const pin of [archivePin.toUpperCase(), archivePin.slice(1), archivePin + "\n", "private-canary"])
+    rejectTransfer(t, { ...absent, "wire-sha256": pin }, "invalid-wire-pin");
+  rejectTransfer(t, { ...absent, "wire-sha256": archivePin }, "invalid-evidence-pins");
+  rejectTransfer(t, { ...absent, "wire-sha256": archivePin, "transaction-sha256": archivePin,
+    record: "separate.json" }, "invalid-evidence-pins");
+  assert.deepEqual(check(t, { "wire-sha256": "", "require-wire-pin": "false" }), check(t));
 });
 
 test("two archived v2 transfers both pass replay but cannot substitute for each other", t => {

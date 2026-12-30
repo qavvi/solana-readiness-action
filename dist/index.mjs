@@ -5239,6 +5239,10 @@ var ChecksumMismatch = class extends Error {
     this.role = role;
   }
 };
+function checkDigest(bytes, pin, role) {
+  if (pin && createHash("sha256").update(bytes).digest("hex") !== pin)
+    throw new ChecksumMismatch(role);
+}
 function readFile(root, name, limit, sha2562, role) {
   if (!name || name.length > 4096 || /[\x00-\x1f:\\]/.test(name) || isAbsolute(name)) throw Error();
   let path = root;
@@ -5264,8 +5268,7 @@ function readFile(root, name, limit, sha2562, role) {
       pos += count2;
     }
     checkFile();
-    if (sha2562 && createHash("sha256").update(bytes).digest("hex") !== sha2562)
-      throw new ChecksumMismatch(role);
+    checkDigest(bytes, sha2562, role);
     return { bytes, id: original.dev + ":" + original.ino };
   } finally {
     closeSync(file);
@@ -5320,7 +5323,7 @@ function parseRecord(raw) {
   if (members !== 0 || !record || typeof record !== "object" || Array.isArray(record) || ["jsonrpc", "result", "error"].some((key2) => Object.hasOwn(record, key2))) throw Error();
   return record;
 }
-function readInputs(workspace, transaction, record, { transactionPin, recordPin } = {}) {
+function readInputs(workspace, transaction, record, { transactionPin, recordPin, wirePin } = {}) {
   if (!isAbsolute(workspace)) throw Error();
   const root = realpathSync.native(workspace);
   const json = transaction.toLowerCase().endsWith(".json");
@@ -5328,8 +5331,10 @@ function readInputs(workspace, transaction, record, { transactionPin, recordPin 
   const file = readFile(root, transaction, json ? jsonLimit : 8192, transactionPin, "transaction");
   const extra = record ? readFile(root, record, jsonLimit, recordPin, "record") : void 0;
   const snapshot = json ? parseRecord(file.bytes) : extra ? parseRecord(extra.bytes) : void 0;
+  const wire = json ? signedBytesFromRecord(snapshot) : file.bytes;
+  checkDigest(wire, wirePin, "wire");
   return {
-    wire: json ? signedBytesFromRecord(snapshot) : file.bytes,
+    wire,
     snapshot,
     files: extra ? [file.id, extra.id] : [file.id]
   };
@@ -5392,6 +5397,9 @@ function planSignerBudget({ messageBytes, mlDsa44, ed25519: ed255192 = 0 }) {
 var descriptions = {
   "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. Use 64 lowercase hex digits for baseline-sha256. Preserving ML positions requires a pinned baseline.",
   "invalid-evidence-pins": "Supply 64 lowercase hex digits for transaction-sha256 and, only with a separate record, record-sha256.",
+  "missing-wire-pin": "Supply wire-sha256 from the reviewed signed binary when require-wire-pin is true.",
+  "invalid-wire-pin": "Use 64 lowercase hex digits for wire-sha256.",
+  "wire-checksum-mismatch": "The signed transaction bytes differ from the reviewed binary.",
   "transaction-checksum-mismatch": "The transaction file differs from the reviewed file.",
   "record-checksum-mismatch": "The separate record differs from the reviewed file.",
   "invalid-input": "Check the workspace path, size and file format. Use a separate record only with signed binary input.",
@@ -5456,11 +5464,14 @@ function evidencePins(record) {
   const required = flag("REQUIRE-EVIDENCE-PINS");
   const transactionPin = process.env["INPUT_TRANSACTION-SHA256"];
   const recordPin = process.env["INPUT_RECORD-SHA256"];
-  if (!required && !transactionPin && !recordPin) return {};
+  const wirePin = process.env["INPUT_WIRE-SHA256"];
   const digest = /^[a-f0-9]{64}$/;
+  if (flag("REQUIRE-WIRE-PIN") && !wirePin) return { issue: "missing-wire-pin" };
+  if (wirePin && !digest.test(wirePin)) return { issue: "invalid-wire-pin" };
+  if (!required && !wirePin && !transactionPin && !recordPin) return {};
   if (!digest.test(transactionPin ?? "") || (record ? !digest.test(recordPin ?? "") : recordPin))
-    return null;
-  return { transactionPin, recordPin };
+    return { issue: "invalid-evidence-pins" };
+  return { transactionPin, recordPin, wirePin };
 }
 function comparisonPolicy(sha2562) {
   const baseline = process.env.INPUT_BASELINE;
@@ -5564,7 +5575,7 @@ function evaluate() {
     if (issue) return { issues: [issue] };
     const record = process.env.INPUT_RECORD;
     const pins = evidencePins(record);
-    if (!pins) return { issues: ["invalid-evidence-pins"] };
+    if (pins.issue) return { issues: [pins.issue] };
     stage = "invalid-input";
     const { wire, snapshot, files } = readInputs(
       process.env.GITHUB_WORKSPACE,
@@ -5611,6 +5622,7 @@ function evaluate() {
     };
     if (pins.transactionPin) metrics["transaction-pinned"] = true;
     if (pins.recordPin) metrics["record-pinned"] = true;
+    if (pins.wirePin) metrics["wire-pinned"] = true;
     if (expectedId) metrics["transaction-id-matched"] = true;
     if (expectedPayer) metrics["fee-payer-matched"] = true;
     if (senderScheme) {
@@ -5639,8 +5651,10 @@ function evaluate() {
       requireReplay
     };
   } catch (error) {
-    if (stage === "invalid-input" && error instanceof ChecksumMismatch)
+    if (stage === "invalid-input" && error instanceof ChecksumMismatch) {
+      if (error.role === "wire") return { issues: ["wire-checksum-mismatch"] };
       return { issues: [error.role === "record" ? "record-checksum-mismatch" : "transaction-checksum-mismatch"] };
+    }
     return { issues: [stage] };
   }
 }
@@ -5667,6 +5681,7 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       "| Signed transaction | " + m.format + ", " + m["wire-bytes"] + " bytes |",
       ...m["transaction-pinned"] ? ["| Transaction file SHA-256 | Matched |"] : [],
       ...m["record-pinned"] ? ["| Record file SHA-256 | Matched |"] : [],
+      ...m["wire-pinned"] ? ["| Signed binary SHA-256 | Matched |"] : [],
       ...m["transaction-id-matched"] ? ["| Expected transaction ID | Matched |"] : [],
       "| Fee payer | " + m["fee-payer-scheme"] + " |",
       ...m["fee-payer-matched"] ? ["| Expected fee payer | Matched |"] : [],

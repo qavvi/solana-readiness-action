@@ -13,6 +13,11 @@ export class ChecksumMismatch extends Error {
   }
 }
 
+function checkDigest(bytes, pin, role) {
+  if (pin && createHash("sha256").update(bytes).digest("hex") !== pin)
+    throw new ChecksumMismatch(role);
+}
+
 // Read data from the checkout only. Never resolve a path from transaction content.
 function readFile(root, name, limit, sha256, role) {
   if (!name || name.length > 4096 || /[\x00-\x1f:\\]/.test(name) || isAbsolute(name)) throw Error();
@@ -44,8 +49,7 @@ function readFile(root, name, limit, sha256, role) {
     }
     checkFile();
     // The pin covers the complete file, including JSON formatting and line endings.
-    if (sha256 && createHash("sha256").update(bytes).digest("hex") !== sha256)
-      throw new ChecksumMismatch(role);
+    checkDigest(bytes, sha256, role);
     return { bytes, id: original.dev + ":" + original.ino };
   } finally {
     closeSync(file);
@@ -105,7 +109,7 @@ function parseRecord(raw) {
   return record;
 }
 
-export function readInputs(workspace, transaction, record, { transactionPin, recordPin } = {}) {
+export function readInputs(workspace, transaction, record, { transactionPin, recordPin, wirePin } = {}) {
   if (!isAbsolute(workspace)) throw Error();
   const root = realpathSync.native(workspace);
   const json = transaction.toLowerCase().endsWith(".json");
@@ -113,8 +117,11 @@ export function readInputs(workspace, transaction, record, { transactionPin, rec
   const file = readFile(root, transaction, json ? jsonLimit : 8192, transactionPin, "transaction");
   const extra = record ? readFile(root, record, jsonLimit, recordPin, "record") : undefined;
   const snapshot = json ? parseRecord(file.bytes) : extra ? parseRecord(extra.bytes) : undefined;
+  // Hash the same bytes passed to signature verification, including every signature.
+  const wire = json ? signedBytesFromRecord(snapshot) : file.bytes;
+  checkDigest(wire, wirePin, "wire");
   return {
-    wire: json ? signedBytesFromRecord(snapshot) : file.bytes,
+    wire,
     snapshot,
     files: extra ? [file.id, extra.id] : [file.id],
   };

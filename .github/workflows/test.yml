@@ -27,6 +27,8 @@ jobs:
           transaction: fixtures/readiness-transfer.json
           transaction-sha256: '4d7cba9633dffaa285035452737f13502359b6197c573109f03c107d7e2b33a5'
           require-evidence-pins: 'true'
+          wire-sha256: 'a6a17fa4d9d63bda00e6512ccaa54d26eb223af19f35819ef81d994c09260920'
+          require-wire-pin: 'true'
           expected-transaction-id: '156bbff38a6f13cb9ca1de20ba3fafb71f2180836cd18a35db67d9a85e0879ea'
           require-transaction-id: 'true'
           expected-fee-payer: 'DB5Ye6VwZCGMnNzsGVuogg1ysGVPdGWJsaMQcfSVT2sL'
@@ -48,6 +50,7 @@ jobs:
         if: >-
           steps.review.outputs.passed != 'true' ||
           steps.review.outputs.transaction-pinned != 'true' ||
+          steps.review.outputs.wire-pinned != 'true' ||
           steps.review.outputs.record-pinned != '' ||
           steps.review.outputs.transaction-id-matched != 'true' ||
           steps.review.outputs.fee-payer-matched != 'true' ||
@@ -77,6 +80,7 @@ jobs:
       - name: Keep the planned layout separate from the release check
         if: >-
           steps.mixed.outputs.passed != 'true' ||
+          steps.mixed.outputs.wire-pinned != '' ||
           steps.mixed.outputs.fee-payer-matched != '' ||
           steps.mixed.outputs.sol-transfer-matched != 'true' ||
           steps.mixed.outputs.fee-payer-scheme != 'ML-DSA-44' ||

@@ -143,7 +143,7 @@ Require both `passed` and `fee-within-limit` to be `true`. A successful fee chec
 
 ## Pin the exact evidence files
 
-A transaction ID identifies the signed transaction. An RPC can report a different slot for those same bytes. To detect changes to a reviewed snapshot, pin the entire file before parsing it. The verifier hashes the bytes it actually reads, including whitespace and line endings.
+The same v2 message can have different valid signatures. An RPC can also report a different slot for the same signed bytes. To detect changes to a reviewed snapshot, pin the entire file before parsing it. The verifier hashes the bytes it actually reads, including whitespace and line endings.
 
 Run this step in a trusted checkout of this revision. It checks the [Edgenet transfer at slot 851974](fixtures/readiness-transfer.json). Changing only the slot to 851975 still passes the ID and balance checks by themselves. The original SHA-256 pin rejects the edited file.
 
@@ -166,11 +166,36 @@ Run this step in a trusted checkout of this revision. It checks the [Edgenet tra
 | Signed binary only | `transaction-sha256` of the entire binary, including signatures |
 | Signed binary plus separate JSON `record` | `transaction-sha256` of the binary and `record-sha256` of the JSON file |
 
-Either nonempty digest enables checks for every candidate file. Use `require-evidence-pins: 'true'` to fail if all checksum variables are missing or empty. To require a separate snapshot alongside a binary, also require replay and check `record-pinned`. The baseline has its own independent `baseline-sha256` policy.
+Any nonempty candidate digest enables checks for every candidate file. Use `require-evidence-pins: 'true'` to fail if all checksum variables are missing or empty. To require a separate snapshot alongside a binary, also require replay and check `record-pinned`. The baseline has its own independent `baseline-sha256` policy.
 
 Review the artifact first and keep its lowercase digest in a protected workflow or repository variable outside the submitted checkout. Pin the action to a reviewed commit supporting these inputs. The original `v1.0.0` tag predates them. Computing both values from the submitted files in the same job cannot detect substitution.
 
 A match only establishes equality with the reviewed bytes. Signatures, transaction ID checks and replay requirements still apply. A checksum cannot prove that an RPC reported the real slot or that a transaction finalized. The SDK's public payment record and a raw RPC result are different files and need separate digests.
+
+### Match the signed binary inside JSON
+
+If you reviewed a signed transaction before receiving its RPC record, keep the digest of that binary. Set `wire-sha256` to this value. The action decodes the signed bytes in `transaction[0]` and checks them against your digest, including every signature. The [original](fixtures/mixed-transfer.bin) and [re-signed](fixtures/mixed-resigned.bin) synthetic transfers have the same v2 ID and different binary digests.
+
+Run this example in a trusted checkout of this revision. The first digest covers the Edgenet JSON file. The second covers the 3,898 signed bytes inside it.
+
+```yaml
+- name: Match the archived transfer to the reviewed binary
+  id: reviewed
+  uses: ./
+  with:
+    transaction: fixtures/readiness-transfer.json
+    transaction-sha256: '4d7cba9633dffaa285035452737f13502359b6197c573109f03c107d7e2b33a5'
+    wire-sha256: 'a6a17fa4d9d63bda00e6512ccaa54d26eb223af19f35819ef81d994c09260920'
+    require-wire-pin: 'true'
+    require-replay: 'true'
+- name: Require both matches
+  if: steps.reviewed.outputs.passed != 'true' || steps.reviewed.outputs.wire-pinned != 'true' || steps.reviewed.outputs.transaction-pinned != 'true'
+  run: exit 1
+```
+
+Changing the last digit of the binary digest to `1` gives `wire-checksum-mismatch`. Reformatting JSON requires a fresh file review, while the binary digest stays the same. For raw binary input both digests cover identical bytes. A separate record still needs its own checksum.
+
+Set `require-wire-pin` to `'true'` when the digest comes from a workflow variable. A missing or empty value then fails with `missing-wire-pin`. A malformed value fails with `invalid-wire-pin`. Any supplied binary digest requires all candidate file checksums. Check `passed` as well as `wire-pinned` because a matching binary can still fail a migration or fee policy.
 
 ## Limit growth against a reviewed transaction
 
@@ -293,6 +318,8 @@ By default a valid Ed25519 transaction passes if its projected all-ML-DSA-44 lay
 | `transaction-sha256` | Empty | Lowercase SHA-256 hex digest of the exact `transaction` file. |
 | `record-sha256` | Empty | Lowercase SHA-256 hex digest of a separate `record` file. Requires a transaction checksum. |
 | `require-evidence-pins` | `false` | Require checksums for every supplied candidate file even if checksum inputs are empty. |
+| `wire-sha256` | Empty | [Reviewed signed binary](#match-the-signed-binary-inside-json) digest as 64 lowercase hex digits. Requires all candidate file checksums. |
+| `require-wire-pin` | `false` | Fail before reading files if `wire-sha256` is missing or empty. |
 | `expected-transaction-id` | Empty | Separately trusted ID of the candidate. Any nonempty value requires an exact match. |
 | `require-transaction-id` | `false` | Fail when the expected ID is missing or empty. |
 | `expected-fee-payer` | Empty | Independently trusted base58 address of the candidate fee payer. Must encode 32 bytes and cannot be all zero. |
@@ -341,6 +368,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | --- | --- |
 | `passed`, `issues` | Boolean result and comma-separated issue codes. These are the only outputs for invalid input, policy, transaction or record. |
 | `transaction-pinned`, `record-pinned` | Each is true only for the corresponding file with a matching checksum. Omitted without that pin or when metrics are withheld. Check `passed` separately. |
+| `wire-pinned` | True when the signed binary matches `wire-sha256`. Omitted without this digest or when metrics are withheld. |
 | `transaction-id-matched` | True only for a matching expected ID. Omitted when no ID was supplied or metrics are withheld. Other policies can still fail. |
 | `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
 | `fee-payer-matched` | True when the first signer matched the expected address. Omitted without a pin or when metrics are withheld. Other checks can still fail. |
@@ -364,7 +392,7 @@ Comparisons add the following outputs. With either projection unavailable, both 
 | `projected-growth-bytes` | Candidate projected bytes minus baseline projected bytes. A negative number is a reduction. |
 | `growth-remaining-bytes` | `max-growth` minus projected growth. A negative result means the growth allowance was exceeded. The separate `remaining-bytes` output still measures the absolute size limit. |
 
-Incomplete, misplaced or malformed candidate checksums return `invalid-evidence-pins`. A change to the transaction file returns `transaction-checksum-mismatch`. A change to a separate record returns `record-checksum-mismatch`. These failures emit only `passed=false` and the fixed issue code.
+Incomplete, misplaced or malformed candidate file checksums return `invalid-evidence-pins`. A change to the transaction file returns `transaction-checksum-mismatch`. A change to a separate record returns `record-checksum-mismatch`. After those checks, a mismatch with the reviewed signed binary returns `wire-checksum-mismatch`. These failures emit only `passed=false` and the fixed issue code.
 
 An invalid signature fails with `invalid-transaction`. Other input errors use `invalid-input`, `invalid-policy` or `invalid-record`. Size failures use `projection-unavailable`, `over-limit` or `insufficient-room`. Role checks can report `payer-not-ml`, `sender-not-ml` or both. With `require-ml`, a single `ed25519-present` covers all signers. A failed transaction in the snapshot always fails with `execution-failed`. Required replay without a supported snapshot fails with `replay-unavailable`.
 
@@ -376,7 +404,7 @@ When `require-baseline-pin` is true and the checksum is absent or empty, the onl
 - Supplied records are checked for consistency with the signed transaction. Balance replay supports the SDK's Edgenet System transfer and fixed bilateral swap profiles. An offline record cannot authenticate the cluster, establish inclusion or prove finality. See the [SDK methodology](https://github.com/qavvi/qavvi-agent-kit/blob/main/docs/readiness.md).
 - The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies the benchmark fixtures. The legacy binaries contain the signed bytes from slots [845167](fixtures/legacy-funding.bin) (the funding record), [845179](fixtures/legacy-transfer.bin) and [845210](fixtures/legacy-transfer-845210.bin) in `edgenet-001.json`. All three Ed25519 transfers use the same fee payer and distinct transaction IDs. The JSON fixture preserves the recorded ML-DSA-44 transfer.
 - [The archived transfer at slot 555506](fixtures/edgenet-transfer-555506.json) contains only the `record` field from [Agent Kit's public Edgenet example](https://github.com/qavvi/qavvi-agent-kit/blob/4a30ccf0d91bd8c874d33bf351c2bae576e214ae/examples/solana/edgenet-ml-dsa-transfer.json).
-- The mixed binary is the original transaction from the [Solana Kit interoperability fixture](https://github.com/qavvi/qavvi-agent-kit/blob/ee1ae506a41c9ffff3e4cf4e166ed47338435775/tests/interop/solana-kit/fixtures/mixed.json). Its signatures verify offline. This synthetic example has no execution or settlement evidence.
+- The two mixed binaries are the `original` and `resigned` entries from the [Solana Kit interoperability fixture](https://github.com/qavvi/qavvi-agent-kit/blob/aefca47ae8fa62b3e8ceb31ad187508f118036a2/tests/interop/solana-kit/fixtures/mixed.json). Their signatures verify offline. These synthetic examples have no execution or settlement evidence.
 
 ## Rebuild and test
 
