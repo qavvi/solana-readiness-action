@@ -2,7 +2,7 @@
 // that happen to match every missing field of the recorded Edgenet transfer.
 import { readFileSync } from "node:fs";
 const record = JSON.parse(readFileSync(new URL("../fixtures/readiness-transfer.json", import.meta.url)));
-for (const key of ["transaction", "version", "slot", "meta", "fee", "err", "preBalances", "postBalances"]) {
+for (const key of ["transaction", "version", "slot", "meta", "fee", "computeUnitsConsumed", "err", "preBalances", "postBalances"]) {
   const value = Object.hasOwn(record, key) ? record[key] : record.meta[key];
   Object.defineProperty(Object.prototype, key, { value, writable: true, configurable: true });
 }

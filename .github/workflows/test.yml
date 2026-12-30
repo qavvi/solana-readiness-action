@@ -38,6 +38,8 @@ jobs:
           expected-lamports: '1000000'
           max-fee-lamports: '5000'
           require-fee-limit: 'true'
+          max-compute-units: '150'
+          require-compute-limit: 'true'
           first-slot: '851974'
           last-slot: '851974'
           require-slot-window: 'true'
@@ -61,6 +63,7 @@ jobs:
           steps.review.outputs.sol-sender-scheme != 'ML-DSA-44' ||
           steps.review.outputs.balance-replay-verified != 'true' ||
           steps.review.outputs.fee-within-limit != 'true' ||
+          steps.review.outputs.reported-compute-within-limit != 'true' ||
           steps.review.outputs.reported-slot-in-window != 'true' ||
           steps.review.outputs.remaining-bytes != '4294' ||
           steps.review.outputs.baseline-signatures-verified != 'true' ||
@@ -90,6 +93,7 @@ jobs:
           steps.mixed.outputs.fee-payer-scheme != 'ML-DSA-44' ||
           steps.mixed.outputs.sol-sender-scheme != 'Ed25519' ||
           steps.mixed.outputs.fee-within-limit != '' ||
+          steps.mixed.outputs.reported-compute-within-limit != '' ||
           steps.mixed.outputs.reported-slot-in-window != '' ||
           steps.mixed.outputs.signatures-verified != 'true' ||
           steps.mixed.outputs.wire-bytes != '3995' ||

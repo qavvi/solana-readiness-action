@@ -54,6 +54,12 @@ inputs:
   require-fee-limit:
     description: Fail before reading files if max-fee-lamports is missing or empty. Any nonempty limit enables the check.
     default: 'false'
+  max-compute-units:
+    description: Inclusive limit on the reported compute units as a nonnegative safe decimal integer. Requires SHA-256 pins for all candidate files and successful balance replay.
+    required: false
+  require-compute-limit:
+    description: Fail before reading files if max-compute-units is missing or empty. Any nonempty limit enables the check, including zero.
+    default: 'false'
   first-slot:
     description: Earliest accepted transfer slot, inclusive. Supply both bounds, the exact SOL order and SHA-256 digests for all candidate files. Requires successful balance replay.
     required: false
@@ -125,6 +131,8 @@ outputs:
     description: Verified signature scheme of the matched SOL sender. Omitted without an order match or when metrics are withheld. Check passed separately.
   fee-within-limit:
     description: Whether the replayed direct SOL transfer's reported fee fits the ceiling. Omitted without a limit or a successful replay. Check passed separately.
+  reported-compute-within-limit:
+    description: Whether the candidate's reported compute units fit the limit. Omitted without a checked count or when metrics are withheld. Check passed separately.
   reported-slot-in-window:
     description: Whether the replayed SOL transfer's reported slot is in the required range. Omitted without a window or successful replay, or when metrics are withheld. Check passed separately.
   fee-payer-scheme:

@@ -9,6 +9,7 @@ import { inspectReadiness } from "@qavvi/capsules/readiness";
 
 const snapshot = JSON.parse(readFileSync("fixtures/readiness-transfer.json"));
 const signed = Buffer.from(snapshot.transaction[0], "base64");
+const privateUnits = 73820194;
 const legacy = readFileSync("fixtures/legacy-transfer.bin");
 const mixed = readFileSync("fixtures/mixed-transfer.bin");
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -36,7 +37,7 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = [], hos
   const raw = readFileSync(env.GITHUB_OUTPUT, "utf8");
   const summary = readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
   const visible = [result.stdout, result.stderr, raw, summary].join("\n");
-  const privateText = [root, "private-canary", snapshot.transaction[0].slice(0, 20), "::warning::", "legacy.bin"];
+  const privateText = [root, String(privateUnits), "private-canary", snapshot.transaction[0].slice(0, 20), "::warning::", "legacy.bin"];
   if (inputs["expected-transaction-id"]?.length >= 40) privateText.push(inputs["expected-transaction-id"]);
   privateText.push(idV2, idLegacy, secondId, reviewedPayer, secondPayer);
   if (inputs["expected-fee-payer"]?.length >= 32) privateText.push(inputs["expected-fee-payer"]);
@@ -45,7 +46,7 @@ function check(t, inputs = {}, expected = "", files = {}, summaryLines = [], hos
     if (inputs[key]?.length >= 6) privateText.push(inputs[key]);
   }
   if (inputs["max-fee-lamports"]?.length >= 4) privateText.push(inputs["max-fee-lamports"]);
-  for (const key of ["first-slot", "last-slot"]) {
+  for (const key of ["first-slot", "last-slot", "max-compute-units"]) {
     if (inputs[key]?.length >= 6) privateText.push(inputs[key]);
   }
   for (const key of ["baseline-sha256", "transaction-sha256", "record-sha256", "wire-sha256"]) {
@@ -1069,6 +1070,83 @@ test("slot window never credits a baseline, missing snapshot or unsuccessful rep
     rejectTransfer(t, { ...windowPolicy, "transaction-sha256": digest(edited) },
       "invalid-input", { "record.json": edited });
   }
+});
+
+const computePolicy = { "max-compute-units": "150", "transaction-sha256": archivePin };
+
+test("compute limit is opt-in, inclusive and independent of other payment checks", t => {
+  const files = { "record.json": archive };
+  assert.deepEqual(check(t, { "max-compute-units": "", "require-compute-limit": "false" }), check(t));
+  const exact = check(t, { ...computePolicy, "require-compute-limit": "true" }, "", files,
+    ["| Balance replay required | Yes |", "| Reported compute units | Within limit |"]);
+  assert.equal(exact["reported-compute-within-limit"], "true");
+  assert.equal(exact["sol-transfer-matched"], undefined);
+  const over = check(t, { ...windowPolicy, ...feePolicy, "max-compute-units": "149",
+    "require-compute-limit": "false", "max-fee-lamports": "4999" },
+    "fee-limit-exceeded,compute-limit-exceeded", files, ["| Reported compute units | Over limit |"]);
+  assert.equal(over["reported-compute-within-limit"], "false");
+  assert.equal(over["reported-slot-in-window"], "true");
+});
+
+test("compute policy checks workflow variables and all candidate pins before file access", t => {
+  const absent = { transaction: "missing.bin", "require-compute-limit": "true" };
+  rejectTransfer(t, absent, "missing-compute-limit");
+  rejectTransfer(t, { ...absent, "max-compute-units": "" }, "missing-compute-limit");
+  rejectTransfer(t, { ...absent, "require-compute-limit": "1" }, "invalid-policy");
+  for (const value of ["-0", "-1", "01", "+1", "1.5", "1e2", " 1", "1\n",
+    "9007199254740992", "1".repeat(40), "private-canary"])
+    rejectTransfer(t, { ...absent, "max-compute-units": value }, "invalid-compute-limit");
+  const unpinned = { ...absent, "max-compute-units": "0", "require-evidence-pins": "false" };
+  rejectTransfer(t, unpinned, "invalid-evidence-pins");
+  rejectTransfer(t, { ...unpinned, "transaction-sha256": digest(signed), record: "missing.json" },
+    "invalid-evidence-pins");
+});
+
+test("compute limit binds the exact record even with unchanged signed bytes and balances", t => {
+  const inputs = { ...computePolicy, transaction: "signed.bin", "transaction-sha256": digest(signed),
+    record: "record.json", "record-sha256": archivePin, "wire-sha256": digest(signed) };
+  const good = check(t, inputs, "", { "record.json": archive });
+  assert.equal(good["reported-compute-within-limit"], "true");
+  const changed = archive.toString().replace('"computeUnitsConsumed": 150', '"computeUnitsConsumed": 151');
+  const files = { "record.json": changed };
+  rejectTransfer(t, inputs, "record-checksum-mismatch", files);
+  const high = check(t, { ...inputs, "record-sha256": digest(changed) }, "compute-limit-exceeded", files);
+  assert.equal(high["reported-compute-within-limit"], "false");
+});
+
+test("compute limit distinguishes zero, absent or inherited counts and withholds numeric values", t => {
+  const run = (units, limit, issue = "") => {
+    const raw = JSON.stringify({ ...snapshot, computeUnitsConsumed: 0,
+      meta: { ...snapshot.meta, computeUnitsConsumed: units } });
+    return check(t, { "max-compute-units": limit, "transaction-sha256": digest(raw),
+      baseline: "before.json", "max-growth": "0" }, issue,
+      { "record.json": raw, "before.json": archive }, [], true)["reported-compute-within-limit"];
+  };
+  for (const value of [undefined, null]) assert.equal(run(value, "150", "compute-unavailable"), undefined);
+  assert.equal(run("150", "150", "invalid-record"), undefined);
+  assert.equal(run(0, "0"), "true");
+  assert.equal(run(1, "0", "compute-limit-exceeded"), "false");
+  assert.equal(run(privateUnits, "9007199254740991"), "true");
+});
+
+test("compute limit requires successful candidate replay and supports the Edgenet swap", t => {
+  const { record, setup } = JSON.parse(readFileSync("node_modules/@qavvi/capsules/examples/solana/edgenet-ml-dsa-swap.json"));
+  const run = (value, issue) => {
+    const raw = JSON.stringify(value);
+    return check(t, { "max-compute-units": "255", "transaction-sha256": digest(raw), "require-replay": "false" },
+      issue, { "record.json": raw })["reported-compute-within-limit"];
+  };
+  assert.equal(run(record, ""), "true");
+  assert.equal(run(setup, "replay-unavailable"), undefined);
+  const missing = check(t, { ...computePolicy, transaction: "signed.bin", "transaction-sha256": digest(signed),
+    baseline: "record.json", "max-growth": "0" }, "replay-unavailable");
+  assert.equal(missing["reported-compute-within-limit"], undefined);
+  const failed = structuredClone(snapshot);
+  failed.meta.err = "InsufficientFundsForFee";
+  failed.meta.status = { Err: failed.meta.err };
+  failed.meta.postBalances = [...failed.meta.preBalances];
+  failed.meta.postBalances[0] -= failed.meta.fee;
+  assert.equal(run(failed, "execution-failed"), undefined);
 });
 
 test("fee ceiling admits the exact reported fee without revealing amounts", t => {

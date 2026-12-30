@@ -25,6 +25,10 @@ const descriptions = {
   "missing-fee-limit": "Set max-fee-lamports when require-fee-limit is true.",
   "invalid-fee-limit": "Supply a positive decimal u64 fee limit in lamports without leading zeros.",
   "fee-limit-exceeded": "The reported fee for the reviewed SOL transfer exceeds the approved limit.",
+  "missing-compute-limit": "Set max-compute-units when require-compute-limit is true.",
+  "invalid-compute-limit": "Use a nonnegative safe decimal integer without leading zeros for max-compute-units.",
+  "compute-unavailable": "The replayed candidate must report meta.computeUnitsConsumed.",
+  "compute-limit-exceeded": "The candidate reports more compute units than the approved limit.",
   "missing-slot-window": "Set both first-slot and last-slot from the approved order.",
   "invalid-slot-window": "Use positive safe decimal integers without leading zeros. The first slot cannot exceed the last.",
   "slot-outside-window": "The candidate reports the SOL transfer outside the approved slot window.",
@@ -157,7 +161,11 @@ function checkSnapshot(wire, snapshot) {
   const { meta } = snapshot;
   requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
   if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
-  const replay = verifyReadinessExecution(wire, snapshot);
+  // The SDK treats a missing count as optional. Mask any inherited default
+  // before replay so only a value from this file can satisfy a compute limit.
+  const record = Object.hasOwn(meta, "computeUnitsConsumed") ? snapshot :
+    { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
+  const replay = verifyReadinessExecution(wire, record);
   if (replay.verification === "edgenet-swap") {
     requireFields(meta, ["preTokenBalances", "postTokenBalances"]);
     for (const rows of [meta.preTokenBalances, meta.postTokenBalances]) {
@@ -231,10 +239,16 @@ function evaluate() {
     const feeLimit = process.env["INPUT_MAX-FEE-LAMPORTS"];
     if (flag("REQUIRE-FEE-LIMIT") && !feeLimit) return { issues: ["missing-fee-limit"] };
     if (feeLimit && !positiveU64(feeLimit)) return { issues: ["invalid-fee-limit"] };
+    const computeInput = process.env["INPUT_MAX-COMPUTE-UNITS"];
+    if (flag("REQUIRE-COMPUTE-LIMIT") && !computeInput) return { issues: ["missing-compute-limit"] };
+    if (computeInput && (!/^(0|[1-9][0-9]{0,15})$/.test(computeInput) || !Number.isSafeInteger(Number(computeInput))))
+      return { issues: ["invalid-compute-limit"] };
+    const computeLimit = computeInput ? Number(computeInput) : undefined;
     const slots = slotPolicy();
     if (slots.issue) return { issues: [slots.issue] };
     const { bounds } = slots;
-    const requireReplay = flag("REQUIRE-REPLAY") || Boolean(feeLimit || bounds);
+    const needsPinnedReplay = Boolean(bounds) || computeLimit !== undefined;
+    const requireReplay = flag("REQUIRE-REPLAY") || Boolean(feeLimit) || needsPinnedReplay;
     // Actions may supply an empty string for an unset workflow variable.
     const requireId = flag("REQUIRE-TRANSACTION-ID");
     const expectedId = process.env["INPUT_EXPECTED-TRANSACTION-ID"];
@@ -245,9 +259,9 @@ function evaluate() {
     const { terms, issue } = transferPolicy(requireSender || Boolean(feeLimit || bounds));
     if (issue) return { issues: [issue] };
     const record = process.env.INPUT_RECORD;
-    // The slot is RPC metadata. Require approval of the complete record
+    // Slot and compute usage are RPC metadata. Require approval of the complete record
     // even when the workflow already pinned the signed transaction.
-    const pins = evidencePins(record, Boolean(bounds));
+    const pins = evidencePins(record, needsPinnedReplay);
     if (pins.issue) return { issues: [pins.issue] };
     stage = "invalid-input";
     const { wire, snapshot, files } = readInputs(
@@ -312,6 +326,14 @@ function evaluate() {
     if (senderScheme) {
       metrics["sol-transfer-matched"] = true;
       metrics["sol-sender-scheme"] = senderScheme;
+    }
+    if (computeLimit !== undefined && replay?.execution === "success" && replay.balanceReplayVerified) {
+      const units = replay.computeUnitsConsumed;
+      if (units == null) issues.push("compute-unavailable");
+      else {
+        metrics["reported-compute-within-limit"] = units <= computeLimit;
+        if (units > computeLimit) issues.push("compute-limit-exceeded");
+      }
     }
     if (feeWithinLimit !== undefined) metrics["fee-within-limit"] = feeWithinLimit;
     if (slotInWindow !== undefined) metrics["reported-slot-in-window"] = slotInWindow;
@@ -381,6 +403,9 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       "| Balance replay required | " + (requireReplay ? "Yes" : "No") + " |",
       ...(Object.hasOwn(m, "fee-within-limit")
         ? ["| Reported SOL fee | " + (m["fee-within-limit"] ? "Within limit" : "Over limit") + " |"]
+        : []),
+      ...(Object.hasOwn(m, "reported-compute-within-limit")
+        ? ["| Reported compute units | " + (m["reported-compute-within-limit"] ? "Within limit" : "Over limit") + " |"]
         : []),
       ...(Object.hasOwn(m, "reported-slot-in-window")
         ? ["| Reported transfer slot | " + (m["reported-slot-in-window"] ? "In range" : "Out of range") + " |"]
