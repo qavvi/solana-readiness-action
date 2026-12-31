@@ -379,6 +379,38 @@ test("a rounded transaction position cannot pass replay or a checksum-pinned com
   rejectSnapshot(t, rounded);
 });
 
+test("transaction positions must be numeric even without a SOL reference", t => {
+  for (const transactionIndex of ["0", false, [], { value: "private-canary" }]) {
+    rejectSnapshot(t, JSON.stringify({ ...snapshot, transactionIndex }), "invalid-record");
+  }
+});
+
+test("a binary without a snapshot cannot inherit a successful replay", t => {
+  const inputs = { transaction: "signed.bin", "require-replay": "true" };
+  const out = check(t, inputs, "replay-unavailable", {}, [], true);
+  assert.equal(out["balance-replay-verified"], "false");
+});
+
+test("matching file and wire pins cannot approve an invalid transaction position", t => {
+  const raw = JSON.stringify({ ...snapshot, transactionIndex: "0" });
+  const files = { "record.json": raw };
+  const policy = { ...windowPolicy, "wire-sha256": digest(signed) };
+  rejectTransfer(t, policy, "transaction-checksum-mismatch", files);
+  rejectTransfer(t, { ...policy, "transaction-sha256": digest(raw) }, "invalid-record", files);
+  rejectTransfer(t, { ...policy, transaction: "signed.bin", record: "record.json",
+    "transaction-sha256": digest(signed), "record-sha256": digest(raw) }, "invalid-record", files);
+});
+
+test("optional transaction positions do not bind a migration baseline to the candidate slot", t => {
+  for (const transactionIndex of [undefined, null, 0, Number.MAX_SAFE_INTEGER]) {
+    const prior = JSON.stringify({ ...snapshot, slot: snapshot.slot - 1, transactionIndex });
+    const out = check(t, { ...windowPolicy, baseline: "prior.json", "baseline-sha256": digest(prior),
+      "max-growth": "0" }, "", { "record.json": archive, "prior.json": prior });
+    assert.equal(out["baseline-pinned"], "true");
+    assert.equal(out["reported-slot-in-window"], "true");
+  }
+});
+
 test("inner instruction positions must be exact before checking the transfer profile", t => {
   const record = structuredClone(snapshot);
   record.meta.innerInstructions = [{

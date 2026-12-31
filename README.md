@@ -467,10 +467,11 @@ These checks apply to JSON transactions, separate records, SOL references and ba
 
 - Save only the `getTransaction` result. Omit top-level `jsonrpc`, `result` and `error`. Keep nesting within 32 levels of objects and arrays. Each object needs unique keys after JSON escapes are decoded.
 - Numeric fields named `version`, `slot`, `transactionIndex`, `fee`, `computeUnitsConsumed`, `accountIndex`, `decimals`, `index`, `programIdIndex` or `stackHeight` must be unsigned integers up to 9,007,199,254,740,991 at every depth. The same rule applies to numeric entries in `preBalances`, `postBalances` and `accounts` arrays.
-- Write those integers without fractions, exponents or negative zero. For example, `"transactionIndex":1e-500` fails even though ordinary JSON parsing rounds it to zero. The reader checks the original number spelling. It cannot verify the transaction's position in a block. SPL display amounts can be fractional. Keep raw token amounts as decimal strings.
+- Write those integers without fractions, exponents or negative zero. For example, `"transactionIndex":1e-500` fails even though ordinary JSON parsing rounds it to zero. The reader checks the original number spelling. SPL display amounts can be fractional. Keep raw token amounts as decimal strings.
+- The top-level `transactionIndex` reports a position within a slot. Use a JSON integer such as `0`. If the position is unknown, omit the field or use `null`. A string such as `"0"` fails even with a matching file digest and no second observation. Only a [SOL reference](#compare-two-observations-of-a-sol-payment) has to agree with the candidate's position. A migration baseline can describe a different transaction.
 - If present, `signature` and `transactionId` must each match the transaction ID the SDK derives from the signed bytes.
 
-Malformed candidate JSON returns `invalid-input`. Conflicting candidate identifiers return `invalid-record`. Either failure in a baseline returns `invalid-baseline`. These checks establish consistency with the supplied data only. They cannot prove inclusion or finality.
+Malformed candidate JSON or an invalid number spelling returns `invalid-input`. A nonnumeric, non-null position or conflicting identifiers return `invalid-record`. The same errors in a baseline or SOL reference return `invalid-baseline` or `invalid-sol-reference`, respectively. These checks cannot prove block position, inclusion or finality.
 
 ## Read the results
 

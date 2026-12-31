@@ -164,6 +164,10 @@ function requireFields(value, names) {
 
 function checkSnapshot({ wire, snapshot }, tx) {
   requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
+  // The SDK replays balances without using the reported position in the slot.
+  // Check it in every file role, even when there is no second observation.
+  const index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
+  if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
   const { meta } = snapshot;
   requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
   if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
@@ -184,26 +188,19 @@ function checkSnapshot({ wire, snapshot }, tx) {
   }
   // The SDK binds transactionId. Some archives also carry a signature label.
   if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay.transactionId) throw Error();
-  return replay;
-}
-
-function reportedIndex(snapshot) {
-  const index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
-  if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
-  return index;
+  return { replay, index };
 }
 
 // A migration baseline can describe a different transaction. A payment
 // reference must describe this exact signed wire and the same ledger changes.
-function matchesReference(path, pin, candidate, tx, replay, index) {
+function matchesReference(path, pin, candidate, tx, { replay, index }) {
   const other = readInputs(process.env.GITHUB_WORKSPACE, path, undefined, { transactionPin: pin });
   if (!other.snapshot || candidate.files.includes(other.files[0])) throw Error();
   // Reuse the verified inspection only when every signed byte matches.
   const sameWire = Buffer.from(candidate.wire).equals(other.wire);
-  const observed = checkSnapshot(other, sameWire ? tx : inspectReadiness(other.wire));
+  const { replay: observed, index: position } = checkSnapshot(other, sameWire ? tx : inspectReadiness(other.wire));
   if (observed.execution !== "success" || !observed.balanceReplayVerified ||
       observed.verification !== "system-transfers" || observed.transfers.length !== 1) throw Error();
-  const position = reportedIndex(other.snapshot);
   // Two valid v2 signatures can cover the same message and share its ID.
   return sameWire &&
     replay.slot === observed.slot && index === position &&
@@ -224,7 +221,7 @@ function compare({ baseline, maxGrowth, sha256, preserve }, files, tx, issues) {
   // Only the candidate must satisfy today's limits and migration requirements.
   const before = inspectReadiness(prior.wire);
   if (prior.snapshot !== undefined) {
-    const replay = checkSnapshot(prior, before);
+    const { replay } = checkSnapshot(prior, before);
     if (replay.execution === "failed") issues.push("baseline-execution-failed");
   }
   if (!before.projection) issues.push("baseline-projection-unavailable");
@@ -332,7 +329,8 @@ function evaluate() {
       if (requireSender && senderScheme !== "ML-DSA-44") issues.push("sender-not-ml");
     }
     stage = "invalid-record";
-    const replay = snapshot === undefined ? null : checkSnapshot(candidate, tx);
+    const observation = snapshot === undefined ? null : checkSnapshot(candidate, tx);
+    const replay = observation?.replay;
     let feeWithinLimit, slotInWindow, referenceMatched;
     if (replay?.execution === "failed") issues.push("execution-failed");
     else if (requireReplay && !replay?.balanceReplayVerified) issues.push("replay-unavailable");
@@ -350,9 +348,8 @@ function evaluate() {
         if (!slotInWindow) issues.push("slot-outside-window");
       }
       if (reference) {
-        const index = reportedIndex(snapshot);
         stage = "invalid-sol-reference";
-        if (!matchesReference(reference, referencePin, candidate, tx, replay, index))
+        if (!matchesReference(reference, referencePin, candidate, tx, observation))
           return { issues: ["sol-reference-mismatch"] };
         referenceMatched = true;
       }
