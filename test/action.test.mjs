@@ -446,6 +446,17 @@ test("v1 accepts exact archive positions and rejects malformed values even when 
   }
 });
 
+test("v1 rejects meta.error in pinned archives, split records and baselines", t => {
+  const raw = JSON.stringify({ ...v1Record, meta: { ...v1Record.meta, error: { message: "private-canary" } } });
+  const pin = digest(raw);
+  rejectTransfer(t, { ...v1Policy, "transaction-sha256": pin }, "invalid-record", { "record.json": raw });
+  rejectTransfer(t, { ...v1Policy, transaction: "swap.bin", record: "record.json",
+    "transaction-sha256": digest(v1Wire), "record-sha256": pin }, "invalid-record",
+    { "swap.bin": v1Wire, "record.json": raw });
+  rejectTransfer(t, { baseline: "prior.json", "baseline-sha256": pin, "max-growth": "0" },
+    "invalid-baseline", { "prior.json": raw });
+});
+
 test("v1 rejects contradictory archive data and invalid signatures across file roles", t => {
   for (const change of [
     { transactionIndex: "0031" }, { signature: idLegacy }, { transactionId: idV2 }, { version: 2 },
@@ -1664,6 +1675,18 @@ test("SOL reference accepts agreeing snapshots separately from a different migra
   const capped = check(t, { ...referenceInputs, "max-compute-units": "149" }, "compute-limit-exceeded", files);
   assert.equal(capped["sol-reference-matched"], "true");
   assert.equal(capped.passed, "false");
+});
+
+test("pinned SOL observations reject meta.error even when null or status is absent", t => {
+  const encode = patch => JSON.stringify({ ...snapshot, meta: { ...snapshot.meta, ...patch } });
+  const omitted = encode({ status: undefined });
+  check(t, { ...referenceInputs, "sol-reference-sha256": digest(omitted) }, "", { [reference]: omitted });
+  for (const bytes of [encode({ error: null }), encode({ status: undefined, error: "private-canary" })]) {
+    rejectTransfer(t, { ...pinnedEvidence, "transaction-sha256": digest(bytes) },
+      "invalid-record", { "record.json": bytes });
+    rejectTransfer(t, { ...referenceInputs, "sol-reference-sha256": digest(bytes) },
+      "invalid-sol-reference", { [reference]: bytes });
+  }
 });
 
 test("SOL reference rejects stale or malformed evidence without revealing file contents", t => {

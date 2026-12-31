@@ -166,6 +166,8 @@ function checkSnapshot({ wire, snapshot }, tx) {
   requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
   const { meta } = snapshot;
   requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
+  // The pinned SDK reads meta.err but ignores a conflicting error field.
+  if (Object.hasOwn(meta, "error")) throw Error();
   if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
   // The SDK treats a missing count as optional. Mask any inherited default
   // before replay so only a value from this file can satisfy a compute limit.

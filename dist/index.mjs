@@ -5708,6 +5708,7 @@ function checkSnapshot({ wire, snapshot }, tx) {
   requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
   const { meta } = snapshot;
   requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
+  if (Object.hasOwn(meta, "error")) throw Error();
   if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
   const record = Object.hasOwn(meta, "computeUnitsConsumed") ? snapshot : { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay2 = verifyReadinessExecution(wire, record);
