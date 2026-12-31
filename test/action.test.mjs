@@ -379,10 +379,89 @@ test("a rounded transaction position cannot pass replay or a checksum-pinned com
   rejectSnapshot(t, rounded);
 });
 
-test("transaction positions must be numeric even without a SOL reference", t => {
+test("v2 transaction positions must be numeric even without a SOL reference", t => {
   for (const transactionIndex of ["0", false, [], { value: "private-canary" }]) {
     rejectSnapshot(t, JSON.stringify({ ...snapshot, transactionIndex }), "invalid-record");
   }
+});
+
+// Use the original Solana Kit result, including its formatting and quoted integers.
+const v1Path = "node_modules/@qavvi/capsules/examples/quantum-readiness/evidence/rpc/";
+const v1Swap = readFileSync(v1Path + "06-swap.json");
+const v1Pin = "3ff48d4b317f02790a34054975e2a48adbaff1f72b4d97b6c36be372a3c29e63";
+const v1Record = JSON.parse(v1Swap);
+const v1Wire = Buffer.from(v1Record.transaction[0], "base64");
+const v1Policy = {
+  "transaction-sha256": v1Pin,
+  "wire-sha256": "1672abc23a815f62e6f129f091d764e081676b5b70c436e3c46dcfeea2e77198",
+  "expected-transaction-id": "2vgnz4zy1pyjqvpB3anprupHMDzvLtjyVHc14XP8JgecitYkyf5JCbJNwz6VKRyWXdqUAD1UaYELWgxgpWiLexJW",
+};
+
+test("v1 archives preserve file and wire pins and count only envelope signatures", t => {
+  const files = { "record.json": v1Swap, "swap.bin": v1Wire };
+  const out = check(t, { ...v1Policy, "min-free": "2943" }, "", files, [
+    "| Balance replay | Unavailable |", "| Verified signatures | 0 ML-DSA-44, 1 Ed25519 |",
+    "The v1 check covers envelope signatures only.",
+  ]);
+  assert.deepEqual(out, {
+    passed: "true", issues: "", format: "v1", "signatures-verified": "true",
+    "fee-payer-scheme": "Ed25519", "ml-dsa-44": "0", ed25519: "1",
+    "wire-bytes": "1579", "projected-bytes": "5249", "remaining-bytes": "2943",
+    "balance-replay-verified": "false", "transaction-pinned": "true",
+    "wire-pinned": "true", "transaction-id-matched": "true",
+  });
+  const split = { ...v1Policy, transaction: "swap.bin", record: "record.json",
+    "transaction-sha256": digest(v1Wire), "record-sha256": v1Pin };
+  assert.deepEqual(check(t, split, "", files), { ...out, "record-pinned": "true" });
+  const rewritten = { "record.json": JSON.stringify({ ...v1Record, transactionIndex: 31 }) };
+  check(t, v1Policy, "transaction-checksum-mismatch", rewritten);
+  check(t, { ...v1Policy, "require-ml": "true", "require-replay": "true" },
+    "ed25519-present,replay-unavailable", files);
+  const capped = check(t, { ...v1Policy, "max-compute-units": "233797" }, "replay-unavailable", files);
+  assert.equal(capped["reported-compute-within-limit"], undefined);
+});
+
+test("v1 baselines compare projected size independently of the candidate execution", t => {
+  const files = { "prior.json": v1Swap, "record.json": readFileSync(v1Path + "02-transfer.json") };
+  const policy = { baseline: "prior.json", "baseline-sha256": v1Pin, "max-growth": "0",
+    "preserve-ml-positions": "true" };
+  const smaller = check(t, policy, "", files);
+  assert.equal(smaller["projected-growth-bytes"], "-461");
+  assert.equal(smaller["baseline-ml-positions"], "0");
+  const mixed = check(t, { ...policy, "require-ml": "true", "require-replay": "true" }, "",
+    { "prior.json": v1Swap }, ["The v1 check covers envelope signatures only."]);
+  assert.equal(mixed["baseline-format"], "v1");
+  assert.equal(mixed["baseline-pinned"], "true");
+  assert.equal(mixed["balance-replay-verified"], "true");
+});
+
+test("v1 accepts exact archive positions and rejects malformed values even when pinned", t => {
+  for (const transactionIndex of ["0", "9007199254740991", 31, null, undefined]) {
+    const raw = JSON.stringify({ ...v1Record, transactionIndex });
+    check(t, { ...v1Policy, "transaction-sha256": digest(raw) }, "", { "record.json": raw });
+  }
+  for (const transactionIndex of ["", "00", "01", "-0", " 1", "+1", "1.0", "1e0", "9007199254740992", false, ["1"]]) {
+    const raw = JSON.stringify({ ...v1Record, transactionIndex });
+    check(t, { ...v1Policy, "transaction-sha256": digest(raw) }, "invalid-record", { "record.json": raw });
+  }
+});
+
+test("v1 rejects contradictory archive data and invalid signatures across file roles", t => {
+  for (const change of [
+    { transactionIndex: "0031" }, { signature: idLegacy }, { transactionId: idV2 }, { version: 2 },
+    { meta: { ...v1Record.meta, computeUnitsConsumed: "1400001" } },
+    { meta: { ...v1Record.meta, computeUnitsConsumed: "233797.0" } },
+  ]) {
+    const raw = JSON.stringify({ ...v1Record, ...change });
+    check(t, { transaction: "swap.bin", record: "swap.json" }, "invalid-record",
+      { "swap.bin": v1Wire, "swap.json": raw });
+    check(t, { baseline: "swap.json", "baseline-sha256": digest(raw), "max-growth": "0" },
+      "invalid-baseline", { "swap.json": raw });
+  }
+  const modified = Buffer.from(v1Wire);
+  modified[modified.length - 1] ^= 1;
+  check(t, { transaction: "swap.bin" }, "invalid-transaction", { "swap.bin": modified });
+  check(t, {}, "invalid-record", { "record.json": JSON.stringify({ ...snapshot, version: 1, transactionIndex: "0" }) });
 });
 
 test("a binary without a snapshot cannot inherit a successful replay", t => {

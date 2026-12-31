@@ -8,6 +8,8 @@ A [recorded Ed25519 transfer](fixtures/legacy-transfer.bin) uses 215 bytes today
 
 To catch changes before they use up the remaining space, [compare two signed transactions](#limit-growth-against-a-reviewed-transaction) and set a maximum increase in projected bytes.
 
+You can also [check a saved v1 transaction](#check-a-saved-v1-transaction) without editing the original RPC archive or changing its checksum.
+
 To check the sender, recipient and amount, [match a direct SOL transfer to an order](#match-a-direct-sol-transfer-to-an-order). For sponsored payments, you can [check the sponsor address](#keep-a-sponsor-across-different-transactions) and [verify the sender's signature scheme separately](#check-the-sol-sender-separately).
 
 To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
@@ -60,7 +62,7 @@ Run this example in a trusted checkout of this revision. Swap the file for `fixt
 
 For pull requests, keep the workflow and verifier outside the candidate's control. Pin the action to a reviewed commit that supports these inputs. The `v1.0.0` release predates them. Use a separately reviewed public ID in protected configuration, such as `expected-transaction-id: ${{ vars.READINESS_TRANSACTION_ID }}`. Never derive that value from the submitted record. Keep `require-transaction-id` set to `'true'` so a missing variable fails. Require `passed` and `transaction-id-matched` to both equal `'true'` before accepting the result.
 
-The action verifies the candidate signatures and compares the SDK-derived ID exactly before checking replay or the baseline. Legacy and v0 use the first signature in base58. Edgenet v2 uses a lowercase hex message ID. Each signature still has to verify. A v2 match alone cannot identify the exact signature bytes. This check cannot authenticate the network, snapshot metadata, block inclusion or finality.
+The action verifies the candidate signatures and compares the SDK-derived ID exactly before checking replay or the baseline. Legacy, v0 and v1 use the first signature in base58. Edgenet v2 uses a lowercase hex message ID. Each signature still has to verify. A v2 match alone cannot identify the exact signature bytes. This check cannot authenticate the network, snapshot metadata, block inclusion or finality.
 
 An empty expected ID disables this check unless required. A missing required ID returns `missing-transaction-id`. A nonempty ID always enables comparison, even if the flag is false. A mismatch returns `transaction-id-mismatch`. Both failures emit only `passed=false` and the issue code. The action omits both IDs from its outputs, summary and annotations. GitHub can still display workflow inputs in runner logs. Supply public IDs only.
 
@@ -216,9 +218,27 @@ For your own workflow, collect separate observations from the same cluster. Save
 
 Agreement covers only the listed fields. The action does not compare logs, confirmation status or block contents. Two copies can agree on incorrect data. This check cannot prove source independence, VM execution, inclusion or finality, or authorize credit.
 
+## Check a saved v1 transaction
+
+In a trusted checkout of this revision, run `npm ci --ignore-scripts --no-audit --no-fund`. This example reads the [original devnet swap archive](https://github.com/qavvi/qavvi-agent-kit/blob/f130ac8432a7520a4eae91bc36b8996121132fbd/examples/quantum-readiness/evidence/rpc/06-swap.json) from the pinned SDK. For other repositories, check in your own reviewed file and pin an action commit that supports v1 transactions. The `v1.1.0` action tag predates this feature.
+
+```yaml
+- name: Check the archived v1 swap
+  uses: ./
+  with:
+    transaction: node_modules/@qavvi/capsules/examples/quantum-readiness/evidence/rpc/06-swap.json
+    transaction-sha256: '3ff48d4b317f02790a34054975e2a48adbaff1f72b4d97b6c36be372a3c29e63'
+    wire-sha256: '1672abc23a815f62e6f129f091d764e081676b5b70c436e3c46dcfeea2e77198'
+    min-free: '2943'
+```
+
+The signed transaction uses 1,579 bytes. The v2 estimate keeps the program data intact and replaces the single Ed25519 envelope signature with an ML-DSA-44 signer entry. The result is 5,249 bytes with 2,943 bytes left. The SDK accepts v1 transactions up to 4,096 bytes. The 8,192-byte budget applies to the v2 estimate.
+
+The action verifies the envelope signature. It does not verify embedded program authorizations or replay this swap. The record reports successful execution. Setting `require-ml` fails with `ed25519-present`. Setting `require-replay` or a workflow compute ceiling fails with `replay-unavailable`. You can use the same archive as a pinned size baseline for a different candidate.
+
 ## Limit reported compute units
 
-For a successful v2 transaction, the action checks any reported `meta.computeUnitsConsumed` against the explicit compute limit in the verified message. This check applies even without a workflow ceiling. The [Edgenet transfer](fixtures/readiness-transfer.json) signs a limit of 20,000 CU. A record claiming success at 20,001 CU fails even if the workflow allows 30,000.
+For a successful v1 or v2 transaction, the action checks any reported `meta.computeUnitsConsumed` against the explicit compute limit in the verified message. This check applies even without a workflow ceiling. The [Edgenet transfer](fixtures/readiness-transfer.json) signs a limit of 20,000 CU. A record claiming success at 20,001 CU fails even if the workflow allows 30,000.
 
 - A count equal to the signed limit is valid. An explicit zero allows only zero. An omitted limit, a missing or null count, and failed execution skip this comparison.
 - The action checks each record against its own signed bytes. A contradiction returns `invalid-record`, `invalid-sol-reference` or `invalid-baseline` for the corresponding input and withholds metrics. Pin a reviewed commit containing this check. The `v1.1.0` tag predates it.
@@ -468,10 +488,11 @@ These checks apply to JSON transactions, separate records, SOL references and ba
 - Save only the `getTransaction` result. Omit top-level `jsonrpc`, `result` and `error`. Keep nesting within 32 levels of objects and arrays. Each object needs unique keys after JSON escapes are decoded.
 - Numeric fields named `version`, `slot`, `transactionIndex`, `fee`, `computeUnitsConsumed`, `accountIndex`, `decimals`, `index`, `programIdIndex` or `stackHeight` must be unsigned integers up to 9,007,199,254,740,991 at every depth. The same rule applies to numeric entries in `preBalances`, `postBalances` and `accounts` arrays.
 - Write those integers without fractions, exponents or negative zero. For example, `"transactionIndex":1e-500` fails even though ordinary JSON parsing rounds it to zero. The reader checks the original number spelling. SPL display amounts can be fractional. Keep raw token amounts as decimal strings.
-- The top-level `transactionIndex` reports a position within a slot. Use a JSON integer such as `0`. If the position is unknown, omit the field or use `null`. A string such as `"0"` fails even with a matching file digest and no second observation. Only a [SOL reference](#compare-two-observations-of-a-sol-payment) has to agree with the candidate's position. A migration baseline can describe a different transaction.
+- The top-level `transactionIndex` reports a position within a slot. Use a JSON integer such as `0`. If the position is unknown, omit the field or use `null`. Only a [SOL reference](#compare-two-observations-of-a-sol-payment) has to agree with the candidate's position. A migration baseline can describe a different transaction.
+- For verified v1 transactions the SDK also accepts decimal strings for the slot, fee, compute count and lamport balances. A v1 archive with reported-only execution can also quote the position. Use canonical digits in the same safe range, such as `"0"` or `"31"`, without signs, spaces or leading zeros. Replayed transfers, SOL references and every other transaction version still require numeric positions when reported. The signed wire determines the version.
 - If present, `signature` and `transactionId` must each match the transaction ID the SDK derives from the signed bytes.
 
-Malformed candidate JSON or an invalid number spelling returns `invalid-input`. A nonnumeric, non-null position or conflicting identifiers return `invalid-record`. The same errors in a baseline or SOL reference return `invalid-baseline` or `invalid-sol-reference`, respectively. These checks cannot prove block position, inclusion or finality.
+Malformed candidate JSON or an invalid number spelling returns `invalid-input`. A disallowed position value or conflicting identifiers return `invalid-record`. The same errors in a baseline or SOL reference return `invalid-baseline` or `invalid-sol-reference`, respectively. These checks cannot prove block position, inclusion or finality.
 
 ## Read the results
 
@@ -487,7 +508,7 @@ The action exits with a failure on any issue and writes these step outputs.
 | `transaction-pinned`, `record-pinned` | Each is true only for the corresponding file with a matching checksum. Omitted without that pin or when metrics are withheld. Check `passed` separately. |
 | `wire-pinned` | True when the signed binary matches `wire-sha256`. Omitted without this digest or when metrics are withheld. |
 | `transaction-id-matched` | True only for a matching expected ID. Omitted when no ID was supplied or metrics are withheld. Other policies can still fail. |
-| `format`, `signatures-verified` | Current wire format (legacy, v0 or v2) and signature verification result. |
+| `format`, `signatures-verified` | Current wire format (legacy, v0, v1 or v2) and envelope signature verification result. |
 | `fee-payer-matched` | True when the first signer matched the expected address. Omitted without a pin or when metrics are withheld. Other checks can still fail. |
 | `sol-transfer-matched` | True when the signed candidate matched the expected direct SOL transfer. Omitted when disabled or when metrics are withheld. Other checks can still fail. |
 | `sol-reference-matched` | True when both pinned SOL records agree. Omitted without a match or when metrics are withheld. Check `passed` as well. |
@@ -520,7 +541,7 @@ When `require-baseline-pin` is true and the checksum is absent or empty, the onl
 
 ## Scope
 
-- [Qavvi Capsules 0.30.1](https://www.npmjs.com/package/@qavvi/capsules/v/0.30.1) models 3,734 bytes per ML-DSA-44 signer with the SDK's v2 layout. Unresolved v0 address lookup tables and layouts beyond supported account or instruction limits fail the projection. A passing size estimate cannot establish program compatibility or network activation.
+- [Qavvi Capsules 0.37.0](https://www.npmjs.com/package/@qavvi/capsules/v/0.37.0) models 3,734 bytes per ML-DSA-44 signer with the SDK's v2 layout. Unresolved v0 address lookup tables and layouts beyond supported account or instruction limits fail the projection. A passing size estimate cannot establish program compatibility or network activation.
 - Supplied records are checked for consistency with the signed transaction. Balance replay supports the SDK's Edgenet System transfer and fixed bilateral swap profiles. An offline record cannot authenticate the cluster, establish inclusion or prove finality. See the [SDK methodology](https://github.com/qavvi/qavvi-agent-kit/blob/main/docs/readiness.md).
 - The [public benchmark archive](https://github.com/qavvi/qavvi-agent-kit/tree/af0fa762578b221bb4d2340feafb48826e486d71/benchmarks) supplies the benchmark fixtures. The legacy binaries contain the signed bytes from slots [845167](fixtures/legacy-funding.bin) (the funding record), [845179](fixtures/legacy-transfer.bin) and [845210](fixtures/legacy-transfer-845210.bin) in `edgenet-001.json`. All three Ed25519 transfers use the same fee payer and distinct transaction IDs. The JSON fixture preserves the recorded ML-DSA-44 transfer.
 - [The archived transfer at slot 555506](fixtures/edgenet-transfer-555506.json) contains only the `record` field from [Agent Kit's public Edgenet example](https://github.com/qavvi/qavvi-agent-kit/blob/4a30ccf0d91bd8c874d33bf351c2bae576e214ae/examples/solana/edgenet-ml-dsa-transfer.json).

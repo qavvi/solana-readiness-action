@@ -121,7 +121,7 @@ outputs:
   issues:
     description: Comma-separated policy or input error codes, empty on success.
   format:
-    description: Current transaction format (legacy, v0 or v2).
+    description: Current transaction format (legacy, v0, v1 or v2).
   signatures-verified:
     description: True after every required signature has been checked.
   transaction-pinned:
@@ -175,7 +175,7 @@ outputs:
   baseline-pinned:
     description: Whether the baseline matched a supplied file checksum.
   baseline-format:
-    description: Baseline transaction format (legacy, v0 or v2).
+    description: Baseline transaction format (legacy, v0, v1 or v2).
   baseline-signatures-verified:
     description: True after verification of all required baseline signatures.
   baseline-wire-bytes:

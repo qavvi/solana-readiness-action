@@ -164,10 +164,6 @@ function requireFields(value, names) {
 
 function checkSnapshot({ wire, snapshot }, tx) {
   requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
-  // The SDK replays balances without using the reported position in the slot.
-  // Check it in every file role, even when there is no second observation.
-  const index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
-  if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
   const { meta } = snapshot;
   requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
   if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
@@ -177,6 +173,13 @@ function checkSnapshot({ wire, snapshot }, tx) {
     { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay = verifyReadinessExecution(wire, record);
   if (exceedsSignedComputeLimit(tx, replay)) throw Error();
+  // The SDK ignores position. Solana Kit v1 archives can quote it, just
+  // like their slot and compute count. Use the verified wire version and
+  // keep replayable records (including both SOL observations) numeric.
+  let index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
+  if (tx.version === 1 && replay.verification === "reported-only" && typeof index === "string" &&
+      /^(0|[1-9][0-9]{0,15})$/.test(index)) index = Number(index);
+  if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
   if (replay.verification === "edgenet-swap") {
     requireFields(meta, ["preTokenBalances", "postTokenBalances"]);
     for (const rows of [meta.preTokenBalances, meta.postTokenBalances]) {
@@ -186,8 +189,6 @@ function checkSnapshot({ wire, snapshot }, tx) {
       }
     }
   }
-  // The SDK binds transactionId. Some archives also carry a signature label.
-  if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay.transactionId) throw Error();
   return { replay, index };
 }
 
@@ -463,6 +464,10 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       ...(Object.hasOwn(m, "reported-slot-in-window")
         ? ["| Reported transfer slot | " + (m["reported-slot-in-window"] ? "In range" : "Out of range") + " |"]
         : []),
+      "",
+    );
+    if (m.format === "v1" || m["baseline-format"] === "v1") rows.push(
+      "The v1 check covers envelope signatures only. The v2 estimate keeps embedded program authorizations in the message without verifying them.",
       "",
     );
     if (m["plan-fee-payer-scheme"]) rows.push(

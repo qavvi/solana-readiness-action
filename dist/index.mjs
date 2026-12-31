@@ -4534,8 +4534,74 @@ function readClassic(bytes) {
     unresolvedAccountCount
   };
 }
-function readTyped(bytes) {
-  const tx = inspectTypedTransaction(bytes);
+function readV1(bytes, limit) {
+  check2(bytes.length <= limit && bytes.length >= v2Header, "Invalid v1 size.");
+  const required = bytes[1], readonlySigned = bytes[2];
+  const instructionCount = bytes[40], accountCount = bytes[41];
+  check2(
+    required <= 12 && readonlySigned < required,
+    "Invalid v1 signer count."
+  );
+  check2(
+    instructionCount <= 64 && accountCount <= 64 && accountCount >= required + bytes[3],
+    "Invalid v1 instruction or address count."
+  );
+  const messageBytes = bytes.length - required * 64;
+  const configStart = v2Header + accountCount * 32;
+  check2(messageBytes >= configStart, "Truncated v1 message.");
+  const message = bytes.subarray(0, messageBytes);
+  const view = new DataView(message.buffer, message.byteOffset, message.length);
+  const mask = view.getUint32(4, true);
+  check2(
+    mask <= 31 && ((mask & 3) === 0 || (mask & 3) === 3),
+    "Unknown or incomplete v1 configuration mask."
+  );
+  let offset = configStart;
+  const word = () => {
+    offset += 4;
+    return view.getUint32(offset - 4, true);
+  };
+  const priorityFeeLamports = mask & 3 ? view.getBigUint64(offset, true).toString() : "0";
+  if (mask & 3) offset += 8;
+  const computeUnitLimit = mask & 4 ? word() : 0;
+  const loadedAccountsDataSizeLimit = mask & 8 ? word() : 0;
+  const heapBytes = mask & 16 ? word() : 32768;
+  check2(
+    heapBytes >= 32768 && heapBytes <= 262144 && heapBytes % 1024 === 0,
+    "Invalid v1 heap request."
+  );
+  const signers = Array.from({ length: required }, (_, i) => {
+    const start = v2Header + 32 * i;
+    const address2 = esm_default2.encode(message.subarray(start, start + 32));
+    const sig = messageBytes + i * 64;
+    check2(
+      verifyEd255192(bytes.subarray(sig, sig + 64), message, address2),
+      "Invalid v1 Ed25519 signature."
+    );
+    return {
+      address: address2,
+      scheme: "Ed25519",
+      writable: i < required - readonlySigned
+    };
+  });
+  return {
+    accountCount,
+    signers,
+    instructionCount,
+    messageBytes,
+    lifetime: esm_default2.encode(message.subarray(8, 40)),
+    config: {
+      mask,
+      priorityFeeLamports,
+      computeUnitLimit,
+      loadedAccountsDataSizeLimit,
+      heapBytes
+    }
+  };
+}
+function readTyped(bytes, v1Limit) {
+  const v1 = bytes[0] === 129;
+  const tx = v1 ? readV1(bytes, v1Limit) : inspectTypedTransaction(bytes);
   check2(
     tx.signers.every((s) => s.scheme !== "ML-DSA-44" || s.canonical),
     "The readiness profile requires canonical ML-DSA-44 signer addresses."
@@ -4544,21 +4610,34 @@ function readTyped(bytes) {
   const r = reader(message);
   r.take(v2Header);
   const accountKeys = Array.from({ length: tx.accountCount }, r.address);
+  check2(
+    new Set(accountKeys).size === accountKeys.length,
+    "Duplicate transaction address."
+  );
   for (let mask = tx.config.mask; mask; mask &= mask - 1) r.take(4);
-  const headers = tx.programs.map(() => ({
-    programIndex: r.byte(),
-    accounts: r.byte(),
-    dataBytes: r.byte() + 256 * r.byte()
-  }));
+  const headers = Array.from(
+    { length: v1 ? tx.instructionCount : tx.programs.length },
+    () => ({
+      programIndex: r.byte(),
+      accounts: r.byte(),
+      dataBytes: r.byte() + 256 * r.byte()
+    })
+  );
   const instructions = headers.map(
     ({ programIndex, accounts: accounts2, dataBytes }) => instruction(accountKeys, programIndex, r.take(accounts2), r.take(dataBytes))
   );
+  check2(
+    instructions.every(
+      (ix) => ix.accountIndices.every((i) => i < accountKeys.length)
+    ),
+    "Invalid instruction account index."
+  );
   r.finish();
   return {
-    version: 2,
-    format: "v2",
+    version: v1 ? 1 : 2,
+    format: v1 ? "v1" : "v2",
     // Same message ID convention as the kit's pinned Edgenet v2 examples.
-    transactionId: bytesToHex2(blake3(concatBytes2(domain, message))),
+    transactionId: v1 ? esm_default2.encode(bytes.subarray(message.length, message.length + 64)) : bytesToHex2(blake3(concatBytes2(domain, message))),
     messageBytes: message.length,
     config: tx.config,
     lifetime: tx.lifetime,
@@ -4586,7 +4665,7 @@ function project(tx) {
       "The original layout exceeds the v2 instruction or account limits."
     );
   }
-  const typed = tx.format === "v2";
+  const typed = tx.format === "v2" || tx.format === "v1";
   const messageBytes = typed ? tx.messageBytes : v2Header + 32 * tx.accountKeys.length + 8 + tx.instructions.reduce(
     (n, ix) => n + 4 + ix.accountIndices.length + ix.dataBytes,
     0
@@ -4604,7 +4683,7 @@ function project(tx) {
       fitsSizeLimit: wireBytes <= limitBytes,
       assumptions: [
         "Every required signer uses a 3734-byte ML-DSA-44 entry.",
-        typed ? "The v2 message length stays unchanged." : "Preserve all static key counts, instruction bytes and account indices. Model a 42-byte v2 header, two 32-bit resource limits and 4 bytes per instruction header.",
+        typed ? tx.format === "v1" ? "Preserve the v1 header size, resource configuration and all instruction data, including embedded authorizations." : "The v2 message length stays unchanged." : "Preserve all static key counts, instruction bytes and account indices. Model a 42-byte v2 header, two 32-bit resource limits and 4 bytes per instruction header.",
         "Size estimate only. No program, budget instruction or account migration is performed."
       ]
     },
@@ -4612,12 +4691,15 @@ function project(tx) {
   };
 }
 function inspectReadiness(wire) {
+  return inspect(wire, 4096);
+}
+function inspect(wire, v1Limit) {
   check2(
     wire instanceof Uint8Array && wire.length > 0 && wire.length <= SIMD_0759.maxBytes,
     "Expected signed Solana transaction bytes."
   );
   const bytes = new Uint8Array(wire);
-  const { readonlyUnsigned, ...tx } = bytes[0] === SIMD_0759.versionByte ? readTyped(bytes) : readClassic(bytes);
+  const { readonlyUnsigned, ...tx } = bytes[0] === 129 || bytes[0] === SIMD_0759.versionByte ? readTyped(bytes, v1Limit) : readClassic(bytes);
   const writableAccountIndices = [];
   for (let i = 0; i < tx.accountKeys.length; i++) {
     const writable = i < tx.signers.length ? tx.signers[i].writable : i < tx.accountKeys.length - readonlyUnsigned;
@@ -4637,6 +4719,61 @@ function inspectReadiness(wire) {
     lookupCount: tx.lookups.length,
     ...project(tx)
   };
+}
+
+// node_modules/@qavvi/capsules/examples/solana/benchmark-stats.mjs
+var elapsed = ["acceptMs", "processedMs", "confirmedMs", "finalizedMs"];
+var measurements = [
+  "signMs",
+  "verifyMs",
+  ...elapsed,
+  "wireBytes",
+  "base64Bytes",
+  "messageBytes",
+  "signatureBytes",
+  "feeLamports",
+  "computeUnitsConsumed"
+];
+
+// node_modules/@qavvi/capsules/src/capsules/readiness-archive.js
+function checkResult(record, transactionId) {
+  if (!record || typeof record !== "object" || Array.isArray(record) || ["jsonrpc", "result", "error"].some((key2) => Object.hasOwn(record, key2)))
+    throw Error("Expected one transaction result without an RPC envelope.");
+  if (transactionId !== void 0) {
+    for (const key2 of ["signature", "transactionId"])
+      if (Object.hasOwn(record, key2) && record[key2] !== transactionId)
+        throw Error("Transaction ID label mismatch.");
+  }
+}
+var typedArray = Object.getPrototypeOf(Uint8Array.prototype);
+var byteLength = Object.getOwnPropertyDescriptor(
+  typedArray,
+  "byteLength"
+).get;
+var viewType = Object.getOwnPropertyDescriptor(
+  typedArray,
+  Symbol.toStringTag
+).get;
+function exact(value) {
+  if (typeof value === "string" && /^(0|[1-9][0-9]{0,15})$/.test(value))
+    value = Number(value);
+  if (!Number.isSafeInteger(value) || value < 0 || Object.is(value, -0))
+    throw Error("Expected an exact nonnegative archive integer.");
+  return value;
+}
+function normalizeArchive(record, tx) {
+  const meta = record?.meta;
+  if (!meta) throw Error("Invalid transaction archive.");
+  record.slot = exact(record.slot);
+  meta.fee = exact(meta.fee);
+  if (meta.computeUnitsConsumed != null)
+    meta.computeUnitsConsumed = exact(meta.computeUnitsConsumed);
+  for (const key2 of ["preBalances", "postBalances"]) {
+    const values = meta[key2];
+    if (!Array.isArray(values) || values.length !== tx.accountKeys.length)
+      throw Error("Wrong balance count.");
+    meta[key2] = Array.from(values, exact);
+  }
 }
 
 // node_modules/@qavvi/capsules/src/capsules/wire.js
@@ -4704,20 +4841,6 @@ var edgenetFee = 5e3;
 var system2 = new Uint8Array(32);
 var domain2 = new TextEncoder().encode("solana-tx-message-v1");
 
-// node_modules/@qavvi/capsules/src/capsules/token.js
-var TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
-var associatedProgram = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
-function associatedTokenAddress(owner, mint) {
-  return pda(
-    [
-      esm_default2.decode(address(owner)),
-      esm_default2.decode(TOKEN_PROGRAM_ID),
-      esm_default2.decode(address(mint))
-    ],
-    associatedProgram
-  );
-}
-
 // node_modules/@qavvi/capsules/src/capsules/transfer.js
 var blockhashOffset = 4 + 3 * 32;
 var instructionOffset = blockhashOffset + 32;
@@ -4740,6 +4863,41 @@ var instruction2 = [
 var amountOffset = instructionOffset + instruction2.length;
 var legacyLength = amountOffset + 8;
 var v0Length = legacyLength + 2;
+
+// node_modules/@qavvi/capsules/src/capsules/benchmark.js
+var mlBytes = 1 + 1 + 1312 + 2420;
+var edBytes = 1 + 64;
+function planSignerBudget({ messageBytes, mlDsa44, ed25519: ed255192 = 0 }) {
+  if (!Number.isSafeInteger(messageBytes) || messageBytes < 1 || messageBytes > 65535 || ![mlDsa44, ed255192].every((n) => Number.isSafeInteger(n) && n >= 0) || mlDsa44 + ed255192 < 1 || mlDsa44 + ed255192 > 12) {
+    throw Error("Expected a v2 message length and 1 to 12 signers.");
+  }
+  const signerBytes = mlDsa44 * mlBytes + ed255192 * edBytes;
+  const wireBytes = messageBytes + signerBytes;
+  return Object.freeze({
+    messageBytes,
+    mlDsa44,
+    ed25519: ed255192,
+    signerBytes,
+    wireBytes,
+    limitBytes: SIMD_0759.maxBytes,
+    remainingBytes: SIMD_0759.maxBytes - wireBytes,
+    fitsSizeLimit: wireBytes <= SIMD_0759.maxBytes
+  });
+}
+
+// node_modules/@qavvi/capsules/src/capsules/token.js
+var TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+var associatedProgram = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+function associatedTokenAddress(owner, mint) {
+  return pda(
+    [
+      esm_default2.decode(address(owner)),
+      esm_default2.decode(TOKEN_PROGRAM_ID),
+      esm_default2.decode(address(mint))
+    ],
+    associatedProgram
+  );
+}
 
 // node_modules/@qavvi/capsules/src/capsules/edgenet-swap.js
 var system3 = "11111111111111111111111111111111";
@@ -5153,11 +5311,12 @@ function replay({ tx, wire }, record, state, execution) {
     })
   };
 }
-function inspect(signed, record, source) {
+function inspect2(signed, record, source) {
   const { tx, encoded } = signed;
+  checkResult(record, tx.transactionId);
   check4(
-    record?.version === tx.version && count(record.slot) && record.slot > 0 && Array.isArray(record.transaction) && record.transaction.length === 2 && record.transaction[1] === "base64" && record.transaction[0] === encoded && (!Object.hasOwn(record, "transactionId") || record.transactionId === tx.transactionId),
-    "Slot, version, transaction ID or signed bytes mismatch."
+    record?.version === tx.version && count(record.slot) && record.slot > 0 && Array.isArray(record.transaction) && record.transaction.length === 2 && record.transaction[1] === "base64" && record.transaction[0] === encoded,
+    "Slot, version or signed bytes mismatch."
   );
   const { meta } = record;
   check4(
@@ -5193,17 +5352,49 @@ function inspect(signed, record, source) {
   });
 }
 function verifyReadinessExecution(wire, record) {
-  return inspect(prepare(wire), structuredClone(record), "snapshot");
+  const signed = prepare(wire);
+  const snapshot = structuredClone(record);
+  if (signed.tx.version === 1) normalizeArchive(snapshot, signed.tx);
+  return inspect2(signed, snapshot, "snapshot");
 }
 
 // node_modules/@qavvi/capsules/src/capsules/readiness.js
+function projectSigners(tx, plan) {
+  if (!Array.isArray(plan) || plan.length !== tx.signers.length || Reflect.ownKeys(plan).length !== plan.length + 1)
+    throw Error("Expected one signer plan entry per signed position.");
+  const schemes = tx.signers.map(({ scheme }, i) => {
+    const entry = Object.getOwnPropertyDescriptor(plan, i);
+    const value = entry?.value;
+    if (value !== "ML-DSA-44" && !(value === "Ed25519" && scheme === value))
+      throw Error("Invalid signer plan or signature scheme downgrade.");
+    return value;
+  });
+  const mlDsa44 = schemes.filter((s) => s === "ML-DSA-44").length;
+  const ed255192 = schemes.length - mlDsa44;
+  const projection = tx.projection && planSignerBudget({
+    messageBytes: tx.projection.messageBytes,
+    mlDsa44,
+    ed25519: ed255192
+  });
+  return { schemes, feePayerScheme: schemes[0], mlDsa44, ed25519: ed255192, projection };
+}
 function assessReadiness(wire, policy = {}) {
   if (!policy || typeof policy !== "object" || Array.isArray(policy) || Object.keys(policy).some(
-    (k) => !["minFreeBytes", "requireMlDsa44"].includes(k)
+    (key2) => ![
+      "minFreeBytes",
+      "requireMlDsa44",
+      "requireMlDsa44Payer",
+      "signerPlan"
+    ].includes(key2)
   ))
     throw Error("Unknown readiness policy.");
-  const { minFreeBytes = 0, requireMlDsa44 = false } = policy;
-  if (!Number.isSafeInteger(minFreeBytes) || minFreeBytes < 0 || minFreeBytes > 8192 || typeof requireMlDsa44 !== "boolean")
+  const {
+    minFreeBytes = 0,
+    requireMlDsa44 = false,
+    requireMlDsa44Payer,
+    signerPlan
+  } = policy;
+  if (!Number.isSafeInteger(minFreeBytes) || minFreeBytes < 0 || minFreeBytes > 8192 || typeof requireMlDsa44 !== "boolean" || requireMlDsa44Payer !== void 0 && typeof requireMlDsa44Payer !== "boolean")
     throw Error("Invalid readiness policy.");
   const inspection = inspectReadiness(wire);
   const issues = [];
@@ -5213,12 +5404,22 @@ function assessReadiness(wire, policy = {}) {
     issues.push("insufficient-room");
   if (requireMlDsa44 && inspection.ed25519 !== 0)
     issues.push("ed25519-present");
-  return {
+  else if (requireMlDsa44Payer && inspection.feePayerScheme !== "ML-DSA-44")
+    issues.push("payer-not-ml");
+  const result = {
     inspection,
     policy: { minFreeBytes, requireMlDsa44 },
     issues,
     passesPolicy: issues.length === 0
   };
+  if (requireMlDsa44Payer !== void 0)
+    result.policy.requireMlDsa44Payer = requireMlDsa44Payer;
+  if (signerPlan !== void 0) {
+    const { schemes, ...estimate } = projectSigners(inspection, signerPlan);
+    result.policy.signerPlan = schemes;
+    result.signerPlan = estimate;
+  }
+  return result;
 }
 
 // src/read.mjs
@@ -5364,41 +5565,6 @@ function matchedSolSenderScheme(tx, terms) {
   return tx.signers[source].scheme;
 }
 
-// node_modules/@qavvi/capsules/examples/solana/benchmark-stats.mjs
-var elapsed = ["acceptMs", "processedMs", "confirmedMs", "finalizedMs"];
-var measurements = [
-  "signMs",
-  "verifyMs",
-  ...elapsed,
-  "wireBytes",
-  "base64Bytes",
-  "messageBytes",
-  "signatureBytes",
-  "feeLamports",
-  "computeUnitsConsumed"
-];
-
-// node_modules/@qavvi/capsules/src/capsules/benchmark.js
-var mlBytes = 1 + 1 + 1312 + 2420;
-var edBytes = 1 + 64;
-function planSignerBudget({ messageBytes, mlDsa44, ed25519: ed255192 = 0 }) {
-  if (!Number.isSafeInteger(messageBytes) || messageBytes < 1 || messageBytes > 65535 || ![mlDsa44, ed255192].every((n) => Number.isSafeInteger(n) && n >= 0) || mlDsa44 + ed255192 < 1 || mlDsa44 + ed255192 > 12) {
-    throw Error("Expected a v2 message length and 1 to 12 signers.");
-  }
-  const signerBytes = mlDsa44 * mlBytes + ed255192 * edBytes;
-  const wireBytes = messageBytes + signerBytes;
-  return Object.freeze({
-    messageBytes,
-    mlDsa44,
-    ed25519: ed255192,
-    signerBytes,
-    wireBytes,
-    limitBytes: SIMD_0759.maxBytes,
-    remainingBytes: SIMD_0759.maxBytes - wireBytes,
-    fitsSizeLimit: wireBytes <= SIMD_0759.maxBytes
-  });
-}
-
 // src/index.mjs
 var descriptions = {
   "invalid-policy": "Check true or false flags and byte limits from 0 to 8192. Supply baseline and max-growth together. Use 64 lowercase hex digits for baseline-sha256. Preserving ML positions requires a pinned baseline.",
@@ -5540,14 +5706,15 @@ function requireFields(value, names2) {
 }
 function checkSnapshot({ wire, snapshot }, tx) {
   requireFields(snapshot, ["transaction", "version", "slot", "meta"]);
-  const index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
-  if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
   const { meta } = snapshot;
   requireFields(meta, ["err", "fee", "preBalances", "postBalances"]);
   if ("loadedAddresses" in meta && !Object.hasOwn(meta, "loadedAddresses")) throw Error();
   const record = Object.hasOwn(meta, "computeUnitsConsumed") ? snapshot : { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay2 = verifyReadinessExecution(wire, record);
   if (exceedsSignedComputeLimit(tx, replay2)) throw Error();
+  let index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
+  if (tx.version === 1 && replay2.verification === "reported-only" && typeof index === "string" && /^(0|[1-9][0-9]{0,15})$/.test(index)) index = Number(index);
+  if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
   if (replay2.verification === "edgenet-swap") {
     requireFields(meta, ["preTokenBalances", "postTokenBalances"]);
     for (const rows of [meta.preTokenBalances, meta.postTokenBalances]) {
@@ -5557,7 +5724,6 @@ function checkSnapshot({ wire, snapshot }, tx) {
       }
     }
   }
-  if (Object.hasOwn(snapshot, "signature") && snapshot.signature !== replay2.transactionId) throw Error();
   return { replay: replay2, index };
 }
 function matchesReference(path, pin, candidate2, tx, { replay: replay2, index }) {
@@ -5801,6 +5967,10 @@ function report({ issues, metrics, free, hasRecord, maxGrowth, requireMlDsa44, r
       ...Object.hasOwn(m, "fee-within-limit") ? ["| Reported SOL fee | " + (m["fee-within-limit"] ? "Within limit" : "Over limit") + " |"] : [],
       ...Object.hasOwn(m, "reported-compute-within-limit") ? ["| Reported compute units | " + (m["reported-compute-within-limit"] ? "Within limit" : "Over limit") + " |"] : [],
       ...Object.hasOwn(m, "reported-slot-in-window") ? ["| Reported transfer slot | " + (m["reported-slot-in-window"] ? "In range" : "Out of range") + " |"] : [],
+      ""
+    );
+    if (m.format === "v1" || m["baseline-format"] === "v1") rows.push(
+      "The v1 check covers envelope signatures only. The v2 estimate keeps embedded program authorizations in the message without verifying them.",
       ""
     );
     if (m["plan-fee-payer-scheme"]) rows.push(
