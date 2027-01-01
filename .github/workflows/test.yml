@@ -153,6 +153,58 @@ jobs:
           steps.retain.outputs.projected-growth-bytes != '195'
         run: exit 1
 
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: qavvi/qavvi-agent-kit
+          ref: a603e86fd268568c4b59833b3992f9fd2b106a72
+          path: .agent-kit
+          persist-credentials: false
+          sparse-checkout: |
+            cli
+            src/capsules
+            examples/solana
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Rebuild the pinned offline reader
+        run: |
+          npm run build:migration -- .agent-kit
+          git diff --exit-code -- migration/dist
+      - name: Compare all three files with the public pilot
+        run: |
+          pilot=$(node .agent-kit/examples/solana/edgenet-migration-files.mjs)
+          cmp "$pilot/approval.json" fixtures/edgenet-migration-approval.json
+          cmp "$pilot/funding.json" fixtures/edgenet-funding-555480.json
+          cmp "$pilot/payment.json" fixtures/edgenet-transfer-555506.json
+      - name: Verify the two archived transactions together
+        uses: ./migration
+        id: pair
+        with:
+          approval: fixtures/edgenet-migration-approval.json
+          approval-sha256: 'a340a3f59c4d2613383cbc2c2441c8726c924965296b753548e674cbc81802a3'
+          funding: fixtures/edgenet-funding-555480.json
+          payment: fixtures/edgenet-transfer-555506.json
+      - name: Check the migration verdict and evidence limits
+        if: >-
+          steps.pair.outputs.passed != 'true' ||
+          steps.pair.outputs.issues != '' ||
+          steps.pair.outputs.order != 'later-slot' ||
+          steps.pair.outputs.signatures-verified != 'true' ||
+          steps.pair.outputs.funded-sender-matched != 'true' ||
+          steps.pair.outputs.balance-replay-verified != 'true' ||
+          steps.pair.outputs.reported-slots-in-window != 'true' ||
+          steps.pair.outputs.finalized != 'false'
+        run: exit 1
+
   authorities:
     runs-on: ubuntu-latest
     timeout-minutes: 5

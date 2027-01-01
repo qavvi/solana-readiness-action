@@ -12,6 +12,8 @@ You can also [check a saved v1 transaction](#check-a-saved-v1-transaction) witho
 
 To check the sender, recipient and amount, [match a direct SOL transfer to an order](#match-a-direct-sol-transfer-to-an-order). For sponsored payments, you can [check the sponsor address](#keep-a-sponsor-across-different-transactions) and [verify the sender's signature scheme separately](#check-the-sol-sender-separately).
 
+To check whether an Ed25519 funding transfer reached the ML-DSA-44 address that later signed a payment, [verify an archived Edgenet migration](migration/README.md). This optional action checks two distinct transactions against one pinned approval.
+
 To check who can upgrade a program, mint or freeze tokens, or change a multisig, use the separate [Solana Authority Check](authorities/README.md). It compares a reviewed lock against saved account data or a fresh finalized RPC observation. The original transaction action runs independently.
 
 A program can change its upgrade authority and restore it before the next release. [Check the recorded history](authorities/history) to catch changes in earlier observations and fail a build when the saved slots are too far apart.

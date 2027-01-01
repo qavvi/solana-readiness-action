@@ -3,3 +3,4 @@
 dist/* linguist-generated
 authorities/dist/* linguist-generated
 authorities/vendor/*.tgz binary
+migration/dist/* linguist-generated

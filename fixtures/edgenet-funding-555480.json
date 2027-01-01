@@ -1,0 +1,39 @@
+{
+  "blockTime": 1797643524,
+  "meta": {
+    "computeUnitsConsumed": 150,
+    "costUnits": 1481,
+    "err": null,
+    "fee": 5000,
+    "innerInstructions": null,
+    "loadedAccountsDataSize": 149,
+    "loadedAddresses": {
+      "readonly": [],
+      "writable": []
+    },
+    "logMessages": null,
+    "postBalances": [
+      995000,
+      2000000,
+      1
+    ],
+    "postTokenBalances": [],
+    "preBalances": [
+      3000000,
+      0,
+      1
+    ],
+    "preTokenBalances": [],
+    "rewards": [],
+    "status": {
+      "Ok": null
+    }
+  },
+  "slot": 555480,
+  "transaction": [
+    "AbUJj1Okvruu/9h35vO5SKvptBc2wSeQ41HzXwu4uOuaKaFnhdhVhCbJuUWA3HzcBspA2C0iNpgf55QeywaDjAgBAAEDoMZ2l3Lu4Kgp00rkzO9KLMufvU9zgsx1yN0gNR4VkG0LcT+o8r1jzCab2DIVtXyZ6iS8tJ+AzCvEWf4BBG0u8gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAH+oEEbgfv2uLDdeuZXT/jiU73mqHF0sITBlsHAZcfaQBAgIAAQwCAAAAgIQeAAAAAAA=",
+    "base64"
+  ],
+  "transactionIndex": 0,
+  "version": "legacy"
+}

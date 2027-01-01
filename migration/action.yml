@@ -1,0 +1,35 @@
+name: Qavvi Edgenet migration check
+description: Check that a signed funding record and a later ML-DSA-44 payment match one independently pinned approval offline.
+inputs:
+  approval:
+    description: Workspace-relative path to the reviewed Edgenet migration JSON.
+    required: true
+  approval-sha256:
+    description: Independent lowercase SHA-256 of the complete approval file.
+    required: true
+  funding:
+    description: Workspace-relative path to the original Ed25519 funding result JSON.
+    required: true
+  payment:
+    description: Workspace-relative path to the original ML-DSA-44 payment result JSON.
+    required: true
+outputs:
+  passed:
+    description: True only after both archived transfers pass all checks as a pair.
+  issues:
+    description: Fixed reason code on failure, empty on success.
+  order:
+    description: Reported order, later-slot or later-index. Absent on failure.
+  signatures-verified:
+    description: Both signed transactions match their approved terms.
+  funded-sender-matched:
+    description: The funding destination is the sender and fee payer of the payment.
+  balance-replay-verified:
+    description: Both reported balance changes match the transfers and fees.
+  reported-slots-in-window:
+    description: Both reported slots lie within the approved interval.
+  finalized:
+    description: Always false. Archived records cannot establish network finality.
+runs:
+  using: node24
+  main: dist/index.mjs
