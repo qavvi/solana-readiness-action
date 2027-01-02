@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { inspectReadiness } from "@qavvi/capsules/readiness";
-import { exceedsSignedComputeLimit } from "../src/compute.mjs";
+import { checkedLoadedAccountsDataSize, exceedsSignedComputeLimit } from "../src/compute.mjs";
 
 const snapshot = JSON.parse(readFileSync("fixtures/readiness-transfer.json"));
 const signed = Buffer.from(snapshot.transaction[0], "base64");
@@ -358,6 +358,7 @@ test("snapshot numbers must be exact before JSON rounding", t => {
     ['"slot":851974', '"slot":851974.00000000001'],
     ['"version":2', '"version":2.0000000000000001'],
     ['"computeUnitsConsumed":150', '"computeUnitsConsumed":15e1'],
+    ['"loadedAccountsDataSize":149', '"loadedAccountsDataSize":149.000000000000001'],
     ['"fee":5000', '"fee":5000.00000000000001'],
     ['"preBalances":[3010000,0', '"preBalances":[3010000,1e-500'],
     ['"postBalances":[2005000', '"postBalances":[2005000.00000000001'],
@@ -462,6 +463,8 @@ test("v1 rejects contradictory archive data and invalid signatures across file r
     { transactionIndex: "0031" }, { signature: idLegacy }, { transactionId: idV2 }, { version: 2 },
     { meta: { ...v1Record.meta, computeUnitsConsumed: "1400001" } },
     { meta: { ...v1Record.meta, computeUnitsConsumed: "233797.0" } },
+    { meta: { ...v1Record.meta, loadedAccountsDataSize: "149" } },
+    { meta: { ...v1Record.meta, loadedAccountsDataSize: 67_108_865 } },
   ]) {
     const raw = JSON.stringify({ ...v1Record, ...change });
     check(t, { transaction: "swap.bin", record: "swap.json" }, "invalid-record",
@@ -1201,6 +1204,32 @@ function countedRecord(units, record = snapshot) {
   return JSON.stringify({ ...record, meta: { ...record.meta, computeUnitsConsumed: units } });
 }
 
+test("loaded account bytes respect the signed limit independently of compute usage", t => {
+  const encode = loadedAccountsDataSize => JSON.stringify({ ...snapshot,
+    meta: { ...snapshot.meta, computeUnitsConsumed: undefined, loadedAccountsDataSize } });
+  assert.equal(inspectReadiness(signed).config.loadedAccountsDataSizeLimit, 65_536);
+  for (const size of [65_536, 0, null, undefined])
+    check(t, { "require-replay": "true" }, "", { "record.json": encode(size) });
+  const over = encode(65_537);
+  rejectSnapshot(t, over, "invalid-record");
+  rejectTransfer(t, { ...referenceInputs, "sol-reference-sha256": digest(over) },
+    "invalid-sol-reference", { [reference]: over });
+  rejectSnapshot(t, encode("149"), "invalid-record");
+  rejectSnapshot(t, encode(0).replace('"loadedAccountsDataSize":0', '"loadedAccountsDataSize":-0'));
+});
+
+test("loaded account bytes require uint32 even without a signed limit or successful execution", () => {
+  const read = (mask, loadedAccountsDataSize, execution = "success") =>
+    checkedLoadedAccountsDataSize({ config: { mask, loadedAccountsDataSizeLimit: 0 } },
+      { execution }, { loadedAccountsDataSize });
+  assert.equal(read(8, 0), 0);
+  assert.throws(() => read(8, 1));
+  assert.equal(read(4, 0xffff_ffff), 0xffff_ffff);
+  assert.equal(read(8, 1, "failed"), 1);
+  for (const value of [-0, -1, 1.5, 0x1_0000_0000, false, {}])
+    assert.throws(() => read(4, value, "failed"));
+});
+
 test("signed compute limit rejects impossible success even under a looser workflow ceiling", t => {
   assert.equal(inspectReadiness(signed).config.computeUnitLimit, 20_000);
   const raw = countedRecord(20_001);
@@ -1722,6 +1751,7 @@ test("SOL reference checks each reported field after replay, including zero and 
   for (const change of [
     s => s.slot++, s => s.transactionIndex++, s => delete s.transactionIndex,
     s => s.meta.computeUnitsConsumed = 0, s => delete s.meta.computeUnitsConsumed,
+    s => s.meta.loadedAccountsDataSize = 0, s => delete s.meta.loadedAccountsDataSize,
     ...[0, 1, 2].map(i => s => { s.meta.preBalances[i]++; s.meta.postBalances[i]++; }),
   ]) {
     const other = structuredClone(snapshot);
@@ -1732,10 +1762,14 @@ test("SOL reference checks each reported field after replay, including zero and 
   const none = structuredClone(snapshot);
   delete none.transactionIndex;
   delete none.meta.computeUnitsConsumed;
+  delete none.meta.loadedAccountsDataSize;
   const empty = structuredClone(none);
   empty.transactionIndex = null;
   empty.meta.computeUnitsConsumed = null;
+  empty.meta.loadedAccountsDataSize = null;
   assert.equal(run(none, empty, "", true)["sol-reference-matched"], "true");
+  empty.meta.loadedAccountsDataSize = 0;
+  run(none, empty, "sol-reference-mismatch", true);
   const malformed = { ...snapshot, transactionIndex: "0" };
   assert.equal(run(malformed, snapshot, "invalid-record").passed, "false");
 });

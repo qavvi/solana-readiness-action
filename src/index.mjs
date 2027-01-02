@@ -1,7 +1,7 @@
 import { appendFileSync } from "node:fs";
 import { assessReadiness, inspectReadiness, verifyReadinessExecution } from "@qavvi/capsules/readiness";
 import { ChecksumMismatch, readInputs } from "./read.mjs";
-import { exceedsSignedComputeLimit } from "./compute.mjs";
+import { checkedLoadedAccountsDataSize, exceedsSignedComputeLimit } from "./compute.mjs";
 import { matchedSolSenderScheme } from "./transfer.mjs";
 import { planSignerBudget } from "@qavvi/capsules/benchmark";
 import bs58 from "bs58";
@@ -175,6 +175,7 @@ function checkSnapshot({ wire, snapshot }, tx) {
     { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay = verifyReadinessExecution(wire, record);
   if (exceedsSignedComputeLimit(tx, replay)) throw Error();
+  const loadedBytes = checkedLoadedAccountsDataSize(tx, replay, meta);
   // The SDK ignores position. Solana Kit v1 archives can quote it, just
   // like their slot and compute count. Use the verified wire version and
   // keep replayable records (including both SOL observations) numeric.
@@ -191,24 +192,25 @@ function checkSnapshot({ wire, snapshot }, tx) {
       }
     }
   }
-  return { replay, index };
+  return { replay, index, loadedBytes };
 }
 
 // A migration baseline can describe a different transaction. A payment
 // reference must describe this exact signed wire and the same ledger changes.
-function matchesReference(path, pin, candidate, tx, { replay, index }) {
+function matchesReference(path, pin, candidate, tx, { replay, index, loadedBytes }) {
   const other = readInputs(process.env.GITHUB_WORKSPACE, path, undefined, { transactionPin: pin });
   if (!other.snapshot || candidate.files.includes(other.files[0])) throw Error();
   // Reuse the verified inspection only when every signed byte matches.
   const sameWire = Buffer.from(candidate.wire).equals(other.wire);
-  const { replay: observed, index: position } = checkSnapshot(other, sameWire ? tx : inspectReadiness(other.wire));
+  const { replay: observed, index: position, loadedBytes: otherBytes } =
+    checkSnapshot(other, sameWire ? tx : inspectReadiness(other.wire));
   if (observed.execution !== "success" || !observed.balanceReplayVerified ||
       observed.verification !== "system-transfers" || observed.transfers.length !== 1) throw Error();
   // Two valid v2 signatures can cover the same message and share its ID.
   return sameWire &&
     replay.slot === observed.slot && index === position &&
     replay.feeLamports === observed.feeLamports &&
-    replay.computeUnitsConsumed === observed.computeUnitsConsumed &&
+    replay.computeUnitsConsumed === observed.computeUnitsConsumed && loadedBytes === otherBytes &&
     replay.accountDeltas.length === observed.accountDeltas.length &&
     replay.accountDeltas.every((account, i) => {
       const otherAccount = observed.accountDeltas[i];

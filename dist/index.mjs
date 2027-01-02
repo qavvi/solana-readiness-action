@@ -5482,6 +5482,7 @@ var integerFields = /* @__PURE__ */ new Set([
   "transactionIndex",
   "fee",
   "computeUnitsConsumed",
+  "loadedAccountsDataSize",
   "accountIndex",
   "decimals",
   "index",
@@ -5545,6 +5546,14 @@ function readInputs(workspace, transaction, record, { transactionPin, recordPin,
 // src/compute.mjs
 function exceedsSignedComputeLimit({ config }, { execution, computeUnitsConsumed }) {
   return execution === "success" && computeUnitsConsumed != null && (config?.mask & 4) !== 0 && computeUnitsConsumed > config.computeUnitLimit;
+}
+function checkedLoadedAccountsDataSize({ config }, { execution }, meta) {
+  const bytes = Object.hasOwn(meta, "loadedAccountsDataSize") ? meta.loadedAccountsDataSize : null;
+  if (bytes === null) return null;
+  if (!Number.isInteger(bytes) || bytes < 0 || Object.is(bytes, -0) || bytes > 4294967295) throw Error();
+  if (execution === "success" && (config?.mask & 8) !== 0 && bytes > config.loadedAccountsDataSizeLimit)
+    throw Error();
+  return bytes;
 }
 
 // src/transfer.mjs
@@ -5713,6 +5722,7 @@ function checkSnapshot({ wire, snapshot }, tx) {
   const record = Object.hasOwn(meta, "computeUnitsConsumed") ? snapshot : { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay2 = verifyReadinessExecution(wire, record);
   if (exceedsSignedComputeLimit(tx, replay2)) throw Error();
+  const loadedBytes = checkedLoadedAccountsDataSize(tx, replay2, meta);
   let index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
   if (tx.version === 1 && replay2.verification === "reported-only" && typeof index === "string" && /^(0|[1-9][0-9]{0,15})$/.test(index)) index = Number(index);
   if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();
@@ -5725,15 +5735,15 @@ function checkSnapshot({ wire, snapshot }, tx) {
       }
     }
   }
-  return { replay: replay2, index };
+  return { replay: replay2, index, loadedBytes };
 }
-function matchesReference(path, pin, candidate2, tx, { replay: replay2, index }) {
+function matchesReference(path, pin, candidate2, tx, { replay: replay2, index, loadedBytes }) {
   const other = readInputs(process.env.GITHUB_WORKSPACE, path, void 0, { transactionPin: pin });
   if (!other.snapshot || candidate2.files.includes(other.files[0])) throw Error();
   const sameWire = Buffer.from(candidate2.wire).equals(other.wire);
-  const { replay: observed, index: position } = checkSnapshot(other, sameWire ? tx : inspectReadiness(other.wire));
+  const { replay: observed, index: position, loadedBytes: otherBytes } = checkSnapshot(other, sameWire ? tx : inspectReadiness(other.wire));
   if (observed.execution !== "success" || !observed.balanceReplayVerified || observed.verification !== "system-transfers" || observed.transfers.length !== 1) throw Error();
-  return sameWire && replay2.slot === observed.slot && index === position && replay2.feeLamports === observed.feeLamports && replay2.computeUnitsConsumed === observed.computeUnitsConsumed && replay2.accountDeltas.length === observed.accountDeltas.length && replay2.accountDeltas.every((account, i) => {
+  return sameWire && replay2.slot === observed.slot && index === position && replay2.feeLamports === observed.feeLamports && replay2.computeUnitsConsumed === observed.computeUnitsConsumed && loadedBytes === otherBytes && replay2.accountDeltas.length === observed.accountDeltas.length && replay2.accountDeltas.every((account, i) => {
     const otherAccount = observed.accountDeltas[i];
     return account.address === otherAccount.address && account.preLamports === otherAccount.preLamports && account.postLamports === otherAccount.postLamports;
   });

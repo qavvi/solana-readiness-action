@@ -59,7 +59,7 @@ function readFile(root, name, limit, sha256, role) {
 const jsonLimit = 512 * 1024;
 // Match the Capsules snapshot reader before passing parsed data to the pinned SDK.
 const integerFields = new Set([
-  "version", "slot", "transactionIndex", "fee", "computeUnitsConsumed",
+  "version", "slot", "transactionIndex", "fee", "computeUnitsConsumed", "loadedAccountsDataSize",
   "accountIndex", "decimals", "index", "programIdIndex", "stackHeight",
 ]);
 const integerArrays = new Set(["preBalances", "postBalances", "accounts"]);
