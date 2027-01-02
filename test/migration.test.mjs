@@ -83,6 +83,35 @@ test("the recorded funding and payment match the pinned pilot without claiming f
   run(t, "later-slot");
 });
 
+test("the signed byte limit applies only to the payment, independently of compute usage", t => {
+  const pair = bytes => synthetic((a, f, p) => {
+    delete p.meta.computeUnitsConsumed;
+    f.meta.loadedAccountsDataSize = 65_537;
+    p.meta.loadedAccountsDataSize = bytes;
+  });
+  for (const count of [0, 65_536, null, undefined])
+    run(t, "later-slot", pair(count));
+  run(t, "migration-rejected", pair(65_537));
+  // A valid count still needs both the record digest and the approval pin.
+  const changed = pair(65_536);
+  run(t, "migration-rejected", { ...changed, approval: original.approval });
+  run(t, "migration-rejected", changed, env => { env["INPUT_APPROVAL-SHA256"] = pin; });
+});
+
+for (const role of ["funding", "payment"]) {
+  test(role + " bytes require an exact unsigned integer even with fresh synthetic digests", t => {
+    const field = '"loadedAccountsDataSize": 149';
+    assert.ok(original[role].includes(field));
+    const edit = text => synthetic(() => {}, { [role]: original[role].replace(field, text) });
+    for (const value of ["4294967296", "-0", "-1", "0.25", "149.000000000000001", "149e0", '"149"', "false"]) {
+      run(t, "migration-rejected", edit('"loadedAccountsDataSize": ' + value));
+    }
+    run(t, "migration-rejected", edit('"loadedAccountsDataSiz\\u0065": 65537,' + field));
+    run(t, "later-slot", edit('"loadedAccountsDataSiz\\u0065": 149'));
+    run(t, "later-slot", edit(field + ',"unrelated": 0.5'));
+  });
+}
+
 test("a different valid ML-DSA-44 payment passes standalone but cannot spend as the funded sender", t => {
   const other = JSON.parse(read("readiness-transfer"));
   const wire = other.transaction[0];

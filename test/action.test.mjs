@@ -1218,16 +1218,14 @@ test("loaded account bytes respect the signed limit independently of compute usa
   rejectSnapshot(t, encode(0).replace('"loadedAccountsDataSize":0', '"loadedAccountsDataSize":-0'));
 });
 
-test("loaded account bytes require uint32 even without a signed limit or successful execution", () => {
-  const read = (mask, loadedAccountsDataSize, execution = "success") =>
-    checkedLoadedAccountsDataSize({ config: { mask, loadedAccountsDataSizeLimit: 0 } },
-      { execution }, { loadedAccountsDataSize });
+test("loaded account bytes require uint32 even without a signed limit", () => {
+  const read = (mask, loadedAccountsDataSize) =>
+    checkedLoadedAccountsDataSize({ loadedAccountsDataSize }, { mask, loadedAccountsDataSizeLimit: 0 });
   assert.equal(read(8, 0), 0);
   assert.throws(() => read(8, 1));
   assert.equal(read(4, 0xffff_ffff), 0xffff_ffff);
-  assert.equal(read(8, 1, "failed"), 1);
   for (const value of [-0, -1, 1.5, 0x1_0000_0000, false, {}])
-    assert.throws(() => read(4, value, "failed"));
+    assert.throws(() => read(4, value));
 });
 
 test("signed compute limit rejects impossible success even under a looser workflow ceiling", t => {
@@ -1263,16 +1261,19 @@ test("signed compute limit checks a baseline independently of the candidate and 
     { "record.json": archive, [policy.baseline]: countedRecord(20_000) });
 });
 
-test("signed compute limit leaves failed execution and its diagnostics intact", t => {
+test("signed resource limits leave failed execution and its diagnostics intact", t => {
   const failed = structuredClone(snapshot);
   failed.meta.err = "InsufficientFundsForFee";
   failed.meta.status = { Err: failed.meta.err };
   failed.meta.postBalances = [...failed.meta.preBalances];
   failed.meta.postBalances[0] -= failed.meta.fee;
+  failed.meta.loadedAccountsDataSize = 65_537;
   const bytes = countedRecord(20_001, failed);
   check(t, { "max-compute-units": "150", "transaction-sha256": digest(bytes) },
     "execution-failed", { "record.json": bytes });
   check(t, { ...compare, baseline: "before.json" }, "baseline-execution-failed", { "before.json": bytes });
+  failed.meta.loadedAccountsDataSize = 2 ** 32;
+  check(t, {}, "invalid-record", { "record.json": JSON.stringify(failed) });
 });
 
 test("signed compute limit distinguishes explicit zero from a missing configuration bit", () => {

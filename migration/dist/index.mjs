@@ -5575,25 +5575,99 @@ function createMigrationReader(config) {
   };
 }
 
+// src/compute.mjs
+function checkedLoadedAccountsDataSize(meta, config) {
+  const bytes = Object.hasOwn(meta, "loadedAccountsDataSize") ? meta.loadedAccountsDataSize : null;
+  if (bytes === null) return null;
+  if (!Number.isInteger(bytes) || bytes < 0 || Object.is(bytes, -0) || bytes > 4294967295) throw Error();
+  if ((config?.mask & 8) !== 0 && bytes > config.loadedAccountsDataSizeLimit)
+    throw Error();
+  return bytes;
+}
+
+// src/record.mjs
+var integerFields2 = /* @__PURE__ */ new Set([
+  "version",
+  "slot",
+  "transactionIndex",
+  "fee",
+  "computeUnitsConsumed",
+  "loadedAccountsDataSize",
+  "accountIndex",
+  "decimals",
+  "index",
+  "programIdIndex",
+  "stackHeight"
+]);
+var integerArrays2 = /* @__PURE__ */ new Set(["preBalances", "postBalances", "accounts"]);
+function countMembers2(text) {
+  let members = 0;
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === ":") members++;
+    else if (c === "{" || c === "[") {
+      if (++depth > 32) throw Error();
+    } else if (c === "}" || c === "]") depth--;
+  }
+  return members;
+}
+function parseRecord(raw) {
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  let members = countMembers2(text);
+  const inexactArrays = /* @__PURE__ */ new WeakSet();
+  const record = JSON.parse(text, function(key, value, context) {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      members -= Object.keys(value).length;
+    }
+    if (typeof value === "number" && (!Number.isSafeInteger(value) || value < 0 || context.source !== String(value))) {
+      if (!Number.isFinite(value) || integerFields2.has(key)) throw Error();
+      if (Array.isArray(this)) inexactArrays.add(this);
+    }
+    if (integerArrays2.has(key) && inexactArrays.has(value)) throw Error();
+    return value;
+  });
+  if (members !== 0 || !record || typeof record !== "object" || Array.isArray(record) || ["jsonrpc", "result", "error"].some((key) => Object.hasOwn(record, key))) throw Error();
+  return record;
+}
+
 // migration/src/index.mjs
+var approvalLimit2 = 16 * 1024;
+var recordLimit = 32 * 1024;
+function checkLoadedBytes({ approvalFile, approvalSha256, fundingFile, paymentFile }) {
+  const approval = readPinned(approvalFile, approvalSha256, approvalLimit2);
+  const { funding, native } = parseProjectJson(approval.bytes, approvalLimit2);
+  const source = readPinned(fundingFile, funding.sha256, recordLimit, approval.stat);
+  const payment = readPinned(paymentFile, native.sha256, recordLimit, approval.stat, source.stat);
+  const { config } = inspectTypedTransaction(Buffer.from(native.wire, "base64"));
+  checkedLoadedAccountsDataSize(parseRecord(source.bytes).meta);
+  checkedLoadedAccountsDataSize(parseRecord(payment.bytes).meta, config);
+}
 function verify(env) {
   const approvalSha256 = env["INPUT_APPROVAL-SHA256"];
   if (!validDigest(approvalSha256)) return { issue: "invalid-approval-pin" };
-  let read;
+  let files, read;
   try {
     const file = (name) => workspacePath(env.GITHUB_WORKSPACE, env["INPUT_" + name]);
-    read = createMigrationReader({
+    files = {
       approvalFile: file("APPROVAL"),
       approvalSha256,
       fundingFile: file("FUNDING"),
       paymentFile: file("PAYMENT")
-    });
+    };
+    read = createMigrationReader(files);
   } catch {
     return { issue: "invalid-files" };
   }
   try {
     const pair = read();
     if (pair.scope === "archived-edgenet-migration" && pair.approvalDigestChecked === true && pair.recordDigestsChecked === true && pair.signaturesVerified === true && pair.balanceReplayVerified === true && pair.fundedSenderMatched === true && pair.reportedSlotsInWindow === true && pair.finalized === false && pair.executionVerified === false && pair.settlementVerified === false && pair.currentAuthorityVerified === false && pair.fundProvenanceVerified === false && (pair.order === "later-slot" || pair.order === "later-index")) {
+      checkLoadedBytes(files);
       return { order: pair.order };
     }
   } catch (error) {

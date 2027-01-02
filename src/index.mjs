@@ -175,7 +175,7 @@ function checkSnapshot({ wire, snapshot }, tx) {
     { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay = verifyReadinessExecution(wire, record);
   if (exceedsSignedComputeLimit(tx, replay)) throw Error();
-  const loadedBytes = checkedLoadedAccountsDataSize(tx, replay, meta);
+  const loadedBytes = checkedLoadedAccountsDataSize(meta, replay.execution === "success" ? tx.config : null);
   // The SDK ignores position. Solana Kit v1 archives can quote it, just
   // like their slot and compute count. Use the verified wire version and
   // keep replayable records (including both SOL observations) numeric.

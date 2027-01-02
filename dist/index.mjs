@@ -5434,48 +5434,8 @@ import {
   realpathSync
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
-var ChecksumMismatch = class extends Error {
-  constructor(role) {
-    super();
-    this.role = role;
-  }
-};
-function checkDigest(bytes, pin, role) {
-  if (pin && createHash("sha256").update(bytes).digest("hex") !== pin)
-    throw new ChecksumMismatch(role);
-}
-function readFile(root, name, limit, sha2562, role) {
-  if (!name || name.length > 4096 || /[\x00-\x1f:\\]/.test(name) || isAbsolute(name)) throw Error();
-  let path = root;
-  for (const segment of name.split("/")) {
-    if (!segment || segment === "..") throw Error();
-    path = join(path, segment);
-    if (lstatSync(path).isSymbolicLink()) throw Error();
-  }
-  const original = lstatSync(path, { bigint: true });
-  if (!original.isFile() || original.nlink !== 1n || original.size < 1n || original.size > BigInt(limit) || realpathSync.native(path) !== path) throw Error();
-  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    let checkFile = function() {
-      const stat = fstatSync(file, { bigint: true });
-      if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== original.dev || stat.ino !== original.ino || stat.size !== original.size || stat.ctimeNs !== original.ctimeNs || realpathSync.native(path) !== path) throw Error();
-    };
-    checkFile();
-    const bytes = new Uint8Array(Number(original.size));
-    let pos = 0;
-    while (pos < bytes.length) {
-      const count2 = readSync(file, bytes, pos, bytes.length - pos);
-      if (!count2) throw Error();
-      pos += count2;
-    }
-    checkFile();
-    checkDigest(bytes, sha2562, role);
-    return { bytes, id: original.dev + ":" + original.ino };
-  } finally {
-    closeSync(file);
-  }
-}
-var jsonLimit = 512 * 1024;
+
+// src/record.mjs
 var integerFields = /* @__PURE__ */ new Set([
   "version",
   "slot",
@@ -5525,6 +5485,50 @@ function parseRecord(raw) {
   if (members !== 0 || !record || typeof record !== "object" || Array.isArray(record) || ["jsonrpc", "result", "error"].some((key2) => Object.hasOwn(record, key2))) throw Error();
   return record;
 }
+
+// src/read.mjs
+var ChecksumMismatch = class extends Error {
+  constructor(role) {
+    super();
+    this.role = role;
+  }
+};
+function checkDigest(bytes, pin, role) {
+  if (pin && createHash("sha256").update(bytes).digest("hex") !== pin)
+    throw new ChecksumMismatch(role);
+}
+function readFile(root, name, limit, sha2562, role) {
+  if (!name || name.length > 4096 || /[\x00-\x1f:\\]/.test(name) || isAbsolute(name)) throw Error();
+  let path = root;
+  for (const segment of name.split("/")) {
+    if (!segment || segment === "..") throw Error();
+    path = join(path, segment);
+    if (lstatSync(path).isSymbolicLink()) throw Error();
+  }
+  const original = lstatSync(path, { bigint: true });
+  if (!original.isFile() || original.nlink !== 1n || original.size < 1n || original.size > BigInt(limit) || realpathSync.native(path) !== path) throw Error();
+  const file = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    let checkFile = function() {
+      const stat = fstatSync(file, { bigint: true });
+      if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== original.dev || stat.ino !== original.ino || stat.size !== original.size || stat.ctimeNs !== original.ctimeNs || realpathSync.native(path) !== path) throw Error();
+    };
+    checkFile();
+    const bytes = new Uint8Array(Number(original.size));
+    let pos = 0;
+    while (pos < bytes.length) {
+      const count2 = readSync(file, bytes, pos, bytes.length - pos);
+      if (!count2) throw Error();
+      pos += count2;
+    }
+    checkFile();
+    checkDigest(bytes, sha2562, role);
+    return { bytes, id: original.dev + ":" + original.ino };
+  } finally {
+    closeSync(file);
+  }
+}
+var jsonLimit = 512 * 1024;
 function readInputs(workspace, transaction, record, { transactionPin, recordPin, wirePin } = {}) {
   if (!isAbsolute(workspace)) throw Error();
   const root = realpathSync.native(workspace);
@@ -5547,11 +5551,11 @@ function readInputs(workspace, transaction, record, { transactionPin, recordPin,
 function exceedsSignedComputeLimit({ config }, { execution, computeUnitsConsumed }) {
   return execution === "success" && computeUnitsConsumed != null && (config?.mask & 4) !== 0 && computeUnitsConsumed > config.computeUnitLimit;
 }
-function checkedLoadedAccountsDataSize({ config }, { execution }, meta) {
+function checkedLoadedAccountsDataSize(meta, config) {
   const bytes = Object.hasOwn(meta, "loadedAccountsDataSize") ? meta.loadedAccountsDataSize : null;
   if (bytes === null) return null;
   if (!Number.isInteger(bytes) || bytes < 0 || Object.is(bytes, -0) || bytes > 4294967295) throw Error();
-  if (execution === "success" && (config?.mask & 8) !== 0 && bytes > config.loadedAccountsDataSizeLimit)
+  if ((config?.mask & 8) !== 0 && bytes > config.loadedAccountsDataSizeLimit)
     throw Error();
   return bytes;
 }
@@ -5722,7 +5726,7 @@ function checkSnapshot({ wire, snapshot }, tx) {
   const record = Object.hasOwn(meta, "computeUnitsConsumed") ? snapshot : { ...snapshot, meta: { ...meta, computeUnitsConsumed: null } };
   const replay2 = verifyReadinessExecution(wire, record);
   if (exceedsSignedComputeLimit(tx, replay2)) throw Error();
-  const loadedBytes = checkedLoadedAccountsDataSize(tx, replay2, meta);
+  const loadedBytes = checkedLoadedAccountsDataSize(meta, replay2.execution === "success" ? tx.config : null);
   let index = Object.hasOwn(snapshot, "transactionIndex") ? snapshot.transactionIndex : null;
   if (tx.version === 1 && replay2.verification === "reported-only" && typeof index === "string" && /^(0|[1-9][0-9]{0,15})$/.test(index)) index = Number(index);
   if (index !== null && (!Number.isSafeInteger(index) || index < 0)) throw Error();

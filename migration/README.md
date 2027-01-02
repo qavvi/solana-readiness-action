@@ -33,6 +33,10 @@ All four inputs are required. Use distinct regular `.json` files inside the work
 
 A pass requires both exact file digests, both signatures, the approved terms and fees, and a successful balance replay for each transfer. The funded address must match the payment sender and fee payer. The reported funding slot must be at least the planning slot. The reported payment slot must be at most `lastSlot`.
 
+If a record includes `meta.loadedAccountsDataSize`, use a whole number of bytes from 0 to 4,294,967,295. Omit the field or use `null` for an unknown size. Quoted numbers, negative zero, fractions and exponents fail even if JSON parsing would round them to a valid count.
+
+The payment must fit its signed byte limit even when the RPC omits `computeUnitsConsumed`. In the pilot, the payment reports 149 bytes and the signed limit is 65,536. With fresh test digests, 65,536 passes and 65,537 fails. The legacy funding transaction has no such signed limit. The two records describe different transfers, so their byte counts can differ.
+
 - `order=later-slot` means the payment has a greater reported slot. A shared slot requires two transaction indexes with the payment strictly later and gives `order=later-index`.
 - `passed`, `signatures-verified`, `funded-sender-matched`, `balance-replay-verified` and `reported-slots-in-window` become true only on a complete pass. A failed check exits nonzero, sets these to false and omits `order`.
 - `issues` is empty on success. Failures report `invalid-approval-pin` for a malformed digest, `invalid-files` for path or configuration errors, `order-unknown` for missing same-slot positions, or `migration-rejected` for all other evidence failures. The action does not echo file contents, paths, addresses, amounts or hashes. GitHub may display configured inputs in the step header.
@@ -51,3 +55,5 @@ npm test
 ```
 
 The [build adapter](../scripts/pinned-kit.mjs) reads Git blobs at that exact revision and uses this action's locked dependencies. Uncommitted Agent Kit files do not enter the bundle. CI compares the three fixtures with the pinned example and checks the generated [notices](dist/LICENSES.txt) and code. Keep this pin, the [CI checkout](../.github/workflows/test.yml) and the fixture provenance together during review.
+
+The pinned reader returns a verdict without the raw metadata. Before reporting a pass, the [migration action](src/index.mjs) reads the three files again under the same size limits and checks all three digests again. It uses the [shared transaction reader](../src/record.mjs) to check number spelling and takes the byte limit from the signed payment in the approval. If the second read returns different bytes for any file, the check fails.

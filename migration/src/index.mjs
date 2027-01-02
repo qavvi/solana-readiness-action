@@ -1,18 +1,40 @@
 import { appendFileSync } from "node:fs";
 import { workspacePath } from "../../authorities/src/read.mjs";
 import { createMigrationReader } from "kit:src/migration-mcp.mjs";
-import { validDigest } from "kit:src/pinned-mcp-file.mjs";
+import { readPinned, validDigest } from "kit:src/pinned-mcp-file.mjs";
+import { parseProjectJson } from "kit:src/project-json.mjs";
+import { inspectTypedTransaction } from "kit:src/capsules/typed-signers.js";
+import { checkedLoadedAccountsDataSize } from "../../src/compute.mjs";
+import { parseRecord } from "../../src/record.mjs";
+
+const approvalLimit = 16 * 1024;
+const recordLimit = 32 * 1024;
+
+// The pinned pair reader returns a verdict without the original metadata.
+// Reauthenticate all three files before applying the root action's byte checks.
+// The approval binds both record digests and the exact signed payment wire.
+function checkLoadedBytes({ approvalFile, approvalSha256, fundingFile, paymentFile }) {
+  const approval = readPinned(approvalFile, approvalSha256, approvalLimit);
+  const { funding, native } = parseProjectJson(approval.bytes, approvalLimit);
+  const source = readPinned(fundingFile, funding.sha256, recordLimit, approval.stat);
+  const payment = readPinned(paymentFile, native.sha256, recordLimit, approval.stat, source.stat);
+  // Both transfers passed replay. Only the v2 payment has a signed limit.
+  const { config } = inspectTypedTransaction(Buffer.from(native.wire, "base64"));
+  checkedLoadedAccountsDataSize(parseRecord(source.bytes).meta);
+  checkedLoadedAccountsDataSize(parseRecord(payment.bytes).meta, config);
+}
 
 function verify(env) {
   const approvalSha256 = env["INPUT_APPROVAL-SHA256"];
   if (!validDigest(approvalSha256)) return { issue: "invalid-approval-pin" };
-  let read;
+  let files, read;
   try {
     const file = (name) => workspacePath(env.GITHUB_WORKSPACE, env["INPUT_" + name]);
-    read = createMigrationReader({
+    files = {
       approvalFile: file("APPROVAL"), approvalSha256,
       fundingFile: file("FUNDING"), paymentFile: file("PAYMENT"),
-    });
+    };
+    read = createMigrationReader(files);
   } catch {
     return { issue: "invalid-files" };
   }
@@ -27,6 +49,7 @@ function verify(env) {
         pair.settlementVerified === false && pair.currentAuthorityVerified === false &&
         pair.fundProvenanceVerified === false &&
         (pair.order === "later-slot" || pair.order === "later-index")) {
+      checkLoadedBytes(files);
       return { order: pair.order };
     }
   } catch (error) {
